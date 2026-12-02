@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TikTok Da'wah Studio — Créateur Automatique de Vidéos MP4 (Voix + Images IA)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="bg-glow bg-glow-1"></div>
+  <div class="bg-glow bg-glow-2"></div>
+
+  <header class="app-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <span>▶</span>
+        </div>
+        <div>
+          <h1>TikTok Da'wah Studio</h1>
+          <p class="subtitle">Scripts à 4 variables • Voix seule (sans musique) • 1 image / Plusieurs images / Vidéo IA (sans humains, animaux ni oiseaux) • MP4 Auto</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="stats-pill" id="serverStatusPill" title="État du serveur local Python (server.py)">⏳ Vérification serveur...</div>
+        <div class="stats-pill" id="statsPill">10 langues • 67 sujets • 32 structures</div>
+        <button type="button" class="btn btn-secondary" id="randomComboBtn" title="Choisir une combinaison aléatoire">
+          🎲 Choix aléatoire
+        </button>
+        <button type="button" class="btn btn-primary" id="quickAutoMp4Btn" title="Lancer automatiquement les 4 étapes pour créer le MP4">
+          ⚡ Générer MP4 Auto
+        </button>
+        <button type="button" class="btn btn-ghost" id="toggleHistoryBtn" title="Voir l'historique sauvegardé">
+          🕘 Historique (<span id="historyCount">0</span>)
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <!-- Bandeau d'historique repliable -->
+    <section class="card history-drawer hidden" id="historyDrawer">
+      <div class="card-header">
+        <div>
+          <h2>🕘 Combinaisons &amp; scripts récents</h2>
+          <p class="muted">Sauvegardés localement dans votre navigateur</p>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn btn-sm btn-ghost" id="clearHistoryBtn">Vider</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="closeHistoryBtn">Fermer</button>
+        </div>
+      </div>
+      <div class="history-list" id="historyList"></div>
+    </section>
+
+    <!-- ÉTAPE 1 : LES 4 VARIABLES -->
+    <section class="card step-card" id="step1">
+      <div class="card-header">
+        <div class="step-title">
+          <span class="step-badge">1</span>
+          <div>
+            <h2>Configurer les 4 variables du script</h2>
+            <p class="muted">Sélectionnez la langue, le sujet, le public cible et la structure narrative</p>
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" id="saveComboBtn">⭐ Sauvegarder ce choix</button>
+      </div>
+
+      <div class="variables-grid">
+        <!-- Variable 1 : Langue -->
+        <div class="var-box">
+          <div class="var-header">
+            <label for="langueSelect"><span class="var-num">V1</span> Langue de la vidéo</label>
+            <span class="var-tag" id="langueBadge">Anglais</span>
+          </div>
+          <select id="langueSelect" class="form-control"></select>
+          <div class="custom-inline">
+            <input type="text" id="customLangueInput" class="form-control form-control-sm" placeholder="Ou saisissez une autre langue..." />
+            <button type="button" class="btn btn-sm btn-secondary" id="applyCustomLangueBtn">Appliquer</button>
+          </div>
+        </div>
+
+        <!-- Variable 3 : Public (lié ou libre) -->
+        <div class="var-box">
+          <div class="var-header">
+            <label for="publicSelect"><span class="var-num">V3</span> Public cible</label>
+            <label class="switch-label" title="Associer automatiquement le public recommandé depuis langues&public.txt">
+              <input type="checkbox" id="autoLinkPublic" checked />
+              <span>Auto-lier à la langue</span>
+            </label>
+          </div>
+          <select id="publicSelect" class="form-control"></select>
+          <div class="custom-inline">
+            <input type="text" id="customPublicInput" class="form-control form-control-sm" placeholder="Ou saisissez un public personnalisé..." />
+            <button type="button" class="btn btn-sm btn-secondary" id="applyCustomPublicBtn">Appliquer</button>
+          </div>
+        </div>
+
+        <!-- Variable 2 : Sujet -->
+        <div class="var-box var-box-wide">
+          <div class="var-header">
+            <label for="sujetSelect"><span class="var-num">V2</span> Sujet du script (<span id="sujetCount">67</span> sujets)</label>
+            <input type="search" id="sujetSearch" class="form-control form-control-sm search-input" placeholder="🔍 Filtrer les sujets (arabe)..." dir="auto" />
+          </div>
+          <select id="sujetSelect" class="form-control rtl-select" dir="rtl"></select>
+          <div class="custom-inline">
+            <input type="text" id="customSujetInput" class="form-control form-control-sm" dir="auto" placeholder="Ou ajoutez un sujet personnalisé..." />
+            <button type="button" class="btn btn-sm btn-secondary" id="applyCustomSujetBtn">Utiliser</button>
+          </div>
+        </div>
+
+        <!-- Variable 4 : Structure -->
+        <div class="var-box var-box-wide">
+          <div class="var-header">
+            <label for="structureSelect"><span class="var-num">V4</span> Structure de la vidéo (<span id="structureCount">32</span> structures)</label>
+            <input type="search" id="structureSearch" class="form-control form-control-sm search-input" placeholder="🔍 Filtrer (Hook, قصة, سؤال...)" dir="auto" />
+          </div>
+          <select id="structureSelect" class="form-control rtl-select" dir="rtl"></select>
+          <div class="structure-flow-preview" id="structureFlowPreview" aria-live="polite"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ÉTAPE 2 : SCRIPT / PROMPT PRÊT -->
+    <section class="card step-card" id="step2">
+      <div class="card-header">
+        <div class="step-title">
+          <span class="step-badge">2</span>
+          <div>
+            <h2>Prompt / Script prêt (modèle <code>script_video.docx</code>)</h2>
+            <p class="muted">Les 4 variables sont injectées automatiquement — prêt pour la génération automatique MP4 ou CapCut</p>
+          </div>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn btn-sm btn-ghost" id="toggleTemplateBtn">⚙️ Modifier le modèle</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="downloadPromptBtn">⬇ .txt</button>
+          <button type="button" class="btn btn-primary" id="copyPromptBtn">📋 Copier le prompt</button>
+        </div>
+      </div>
+
+      <!-- Éditeur de modèle optionnel -->
+      <div class="template-editor hidden" id="templateEditorBox">
+        <div class="template-editor-bar">
+          <span>Modèle de base (utilisez <code>[langue]</code>, <code>[sujet]</code>, <code>[public]</code>, <code>[structure]</code>)</span>
+          <button type="button" class="btn btn-sm btn-ghost" id="resetTemplateBtn">↺ Réinitialiser</button>
+        </div>
+        <textarea id="templateTextarea" class="form-control rtl-textarea" dir="rtl" rows="8"></textarea>
+      </div>
+
+      <div class="summary-pills" id="activeSummaryPills"></div>
+
+      <textarea id="generatedPrompt" class="form-control rtl-textarea prompt-output" dir="rtl" rows="9"></textarea>
+
+      <div class="prompt-footer">
+        <span class="muted" id="promptStats">0 caractères • 0 mots</span>
+        <div class="ai-launchers">
+          <span class="ai-label">Optionnel — Générer un script IA externe (Sans API) :</span>
+          <div id="aiWritersContainer" class="ai-buttons"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ÉTAPE 3 : PIPELINE AUTOMATIQUE MP4 EN 4 ÉTAPES + STUDIO VOIX & IMAGES IA -->
+    <section class="card step-card" id="step3">
+      <div class="card-header">
+        <div class="step-title">
+          <span class="step-badge">3</span>
+          <div>
+            <h2>Création Automatique de la Vidéo MP4 (Voix + Images IA + 4 étapes automatisées)</h2>
+            <p class="muted">Choisissez la voix adaptée à la langue, le mode d'images IA, puis générez automatiquement votre fichier .mp4</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- PIPELINE AUTOMATIQUE 1 CLIC -->
+      <div class="auto-pipeline-card" id="autoPipelineCard">
+        <div class="auto-pipeline-top">
+          <div>
+            <span class="best-hero-badge">⚡ 100% AUTOMATIQUE • VOIX SEULE (SANS MUSIQUE) • SANS HUMAINS, ANIMAUX NI OISEAUX</span>
+            <h3>Générer votre vidéo TikTok MP4 parlante en 1 clic</h3>
+            <p class="muted">Crée le texte + sa traduction arabe, génère la voix seule (aucune musique de fond), génère la vidéo à partir d'1 image, de plusieurs images ou 100% par l'IA (sans humains, animaux ni oiseaux), et exporte le <code>.mp4</code>.</p>
+          </div>
+          <div class="auto-cta-group">
+            <button type="button" class="btn btn-primary best-hero-btn" id="runAutoMp4Btn">
+              ⚡ Lancer la génération MP4 automatique
+            </button>
+          </div>
+        </div>
+
+        <!-- Réglages rapides Voix & Visuel IA synchronisés avec le Studio -->
+        <div class="quick-media-bar">
+          <div class="control-group">
+            <label for="quickVoiceSelect">🔊 Voix seule (adaptée à la langue • sans musique)</label>
+            <select id="quickVoiceSelect" class="form-control"></select>
+          </div>
+          <div class="control-group">
+            <label for="quickVisualMode">🎬 Mode vidéo (sans humains, animaux ni oiseaux)</label>
+            <select id="quickVisualMode" class="form-control">
+              <option value="ai_multi">🖼️ Plusieurs images IA (1 par scène)</option>
+              <option value="ai_single">🖼️ 1 seule image IA globale</option>
+              <option value="ai_video">🎬 Vidéo générée complètement par l'IA</option>
+              <option value="pexels">📷 Pexels — Images liées au sujet (téléchargeables)</option>
+              <option value="upload">📁 1 ou plusieurs images depuis mon ordinateur</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="quickVoiceRate">⏱️ Vitesse de lecture</label>
+            <select id="quickVoiceRate" class="form-control">
+              <option value="-10%">Calme (-10%)</option>
+              <option value="+0%" selected>Naturelle (Normale)</option>
+              <option value="+10%">Dynamique TikTok (+10%)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="best-steps-flow" id="autoStepsTracker">
+          <div class="best-step-card auto-step" data-step="1">
+            <div class="best-step-num">1</div>
+            <h4>Script &amp; Traduction Arabe</h4>
+            <p>Création du texte dans la langue choisie + traduction arabe affichée ci-dessous.</p>
+          </div>
+          <div class="best-step-card auto-step" data-step="2">
+            <div class="best-step-num">2</div>
+            <h4>Voix seule &amp; Visuel IA</h4>
+            <p>Synthèse vocale sans musique de fond + génération depuis 1 image, plusieurs images ou vidéo IA complète (sans humains, animaux ni oiseaux).</p>
+          </div>
+          <div class="best-step-card auto-step" data-step="3">
+            <div class="best-step-num">3</div>
+            <h4>Encodage MP4 (H.264 + AAC)</h4>
+            <p>Synchronisation voix/sous-titres/images en format vertical 9:16.</p>
+          </div>
+          <div class="best-step-card auto-step" data-step="4">
+            <div class="best-step-num">4</div>
+            <h4>Téléchargement .mp4</h4>
+            <p>Export automatique du fichier vidéo prêt pour TikTok + lecture directe avec son.</p>
+          </div>
+        </div>
+
+        <div class="export-progress hidden" id="autoProgressBox">
+          <div class="progress-bar-track">
+            <div class="progress-bar-fill" id="autoProgressFill"></div>
+          </div>
+          <span id="autoStatusText">Initialisation automatique...</span>
+        </div>
+
+        <!-- Résultat vidéo MP4 généré automatiquement -->
+        <div class="auto-result-box hidden" id="autoResultBox">
+          <div class="auto-result-video-wrap">
+            <video id="autoResultVideo" controls playsinline></video>
+          </div>
+          <div class="auto-result-info">
+            <span class="mp4-tag">✅ Vidéo MP4 avec son prête !</span>
+            <h4 id="autoResultTitle">Votre vidéo TikTok MP4 a été générée automatiquement</h4>
+            <p class="muted" id="autoResultMeta">Format MP4 vertical 9:16 (720×1280) • Prêt à publier sur TikTok</p>
+            <div class="row-actions" style="margin-top:10px;">
+              <a id="autoResultDownloadLink" class="btn btn-primary" download="tiktok-dawah.mp4">⬇ Re-télécharger le .mp4</a>
+              <button type="button" class="btn btn-secondary" id="autoOpenCapcutBtn">🚀 Envoyer aussi vers CapCut (Sans API)</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tabs" role="tablist" style="margin-top:20px;">
+        <button type="button" class="tab-btn active" data-tab="studioTab" role="tab" aria-selected="true">
+          🎬 Studio MP4 : Texte, Traduction Arabe, Voix &amp; Images IA
+        </button>
+        <button type="button" class="tab-btn" data-tab="platformsTab" role="tab" aria-selected="false">
+          🏆 Plateforme Externe Recommandée : CapCut (Sans API, MP4)
+        </button>
+      </div>
+
+      <!-- ONGLET 1 : STUDIO VIDÉO 9:16 INTÉGRÉ MP4 -->
+      <div class="tab-panel active" id="studioTab">
+        <div class="studio-layout">
+          <div class="studio-controls">
+            <!-- Texte de la vidéo -->
+            <div class="control-group">
+              <div class="control-label-row">
+                <label for="studioScriptInput">Texte de la vidéo (lu par la voix sélectionnée • 1 ligne = 1 scène)</label>
+                <div class="row-actions">
+                  <button type="button" class="btn btn-xs btn-primary" id="studioAiGenerateScriptBtn" title="Générer un script unique par IA gratuite (sans clé)">✨ Script IA gratuit</button>
+                  <button type="button" class="btn btn-xs btn-secondary" id="studioAutoGenerateScriptBtn">⚡ Régénérer</button>
+                  <button type="button" class="btn btn-xs btn-ghost" id="studioSplitBtn">✂️ Découper auto</button>
+                </div>
+              </div>
+              <textarea id="studioScriptInput" class="form-control" rows="6" dir="auto" placeholder="Le texte de la vidéo s'affiche ici..."></textarea>
+            </div>
+
+            <!-- Traduction Arabe EN DESSOUS du texte de la vidéo -->
+            <div class="control-group translation-box">
+              <div class="control-label-row">
+                <label for="arabicTranslationOutput">🌍 Traduction en Arabe du texte de la vidéo (الترجمة العربية)</label>
+                <button type="button" class="btn btn-xs btn-secondary" id="translateArabicBtn">🔄 Traduire en Arabe</button>
+              </div>
+              <textarea id="arabicTranslationOutput" class="form-control rtl-textarea" rows="5" dir="rtl" readonly placeholder="الترجمة العربية لنص الفيديو ستظهر هنا تلقائيًا..."></textarea>
+            </div>
+
+            <!-- Sélection du Son (Voix) & Visuel IA -->
+            <div class="studio-options-grid">
+              <div class="control-group">
+                <label for="studioVoiceSelect">🔊 Voix seule (sans musique de fond)</label>
+                <select id="studioVoiceSelect" class="form-control"></select>
+              </div>
+
+              <div class="control-group">
+                <label for="studioVisualMode">🎬 Source visuelle (sans humains, animaux ni oiseaux)</label>
+                <select id="studioVisualMode" class="form-control">
+                  <option value="ai_multi">🖼️ Plusieurs images IA (1 par scène)</option>
+                  <option value="ai_single">🖼️ 1 seule image IA globale</option>
+                  <option value="ai_video">🎬 Vidéo générée complètement par l'IA</option>
+                  <option value="pexels">📷 Pexels — Images liées au sujet (téléchargeables)</option>
+                  <option value="upload">📁 1 ou plusieurs images depuis mon ordinateur</option>
+                </select>
+              </div>
+
+              <div class="control-group">
+                <label for="studioThemeSelect">Palette / Accent</label>
+                <select id="studioThemeSelect" class="form-control">
+                  <option value="nightGold">Nuit Étoilée &amp; Or (Da'wah Premium)</option>
+                  <option value="emeraldDawn">Aube Émeraude &amp; Lumière</option>
+                  <option value="deepObsidian">Obsidienne &amp; Cyan TikTok</option>
+                  <option value="warmDesert">Sable Doré &amp; Calligraphie</option>
+                </select>
+              </div>
+
+              <div class="control-group">
+                <label for="studioDurationInput">Secondes/scène (si sans voix) : <strong id="durationValLabel">3.5s</strong></label>
+                <input type="range" id="studioDurationInput" min="1.5" max="8" step="0.5" value="3.5" />
+              </div>
+
+              <div class="control-group">
+                <label for="studioPauseInput">Pause entre scènes (voix) : <strong id="pauseValLabel">0.35s</strong></label>
+                <input type="range" id="studioPauseInput" min="0" max="1.2" step="0.05" value="0.35" />
+              </div>
+
+              <div class="control-group">
+                <label for="studioHookBadge">Bandeau haut (Hook / Sujet)</label>
+                <input type="text" id="studioHookBadge" class="form-control" placeholder="Ex: Saviez-vous ?" value="✨ Découverte" />
+              </div>
+
+              <div class="control-group">
+                <label for="studioCtaText">Bandeau bas (CTA Appel à l'action)</label>
+                <input type="text" id="studioCtaText" class="form-control" placeholder="Ex: Suivez & écrivez-moi en DM" value="📩 Suivez-moi &amp; écrivez-moi pour en savoir plus" />
+              </div>
+            </div>
+
+            <!-- Galerie d'images / vidéo IA générée -->
+            <div class="ai-images-panel" id="aiImagesPanel">
+              <div class="control-label-row">
+                <span class="ai-images-title">🎨 Visuel IA généré (sans humains, animaux, oiseaux ni musique) :</span>
+                <button type="button" class="btn btn-xs btn-secondary" id="generateAiImagesBtn">🎨 Générer les images IA maintenant</button>
+              </div>
+
+              <!-- Zone d'upload (visible uniquement en mode "upload") -->
+              <div class="upload-drop-zone hidden" id="uploadDropZone">
+                <input type="file" id="uploadImagesInput" accept="image/jpeg,image/png,image/webp,image/gif" multiple />
+                <label for="uploadImagesInput" class="upload-drop-label" id="uploadDropLabel">
+                  <span class="upload-icon">📁</span>
+                  <span class="upload-text">Cliquez ou glissez-déposez 1 ou plusieurs images ici</span>
+                  <span class="muted small-note">JPG · PNG · WebP (sans humains, animaux ni oiseaux) — 1 image = fond global · plusieurs = 1 par scène</span>
+                </label>
+              </div>
+
+              <div class="ai-images-strip" id="aiImagesStrip">
+                <p class="muted small-note" style="margin:0;">Cliquez sur « Générer » ou lancez la génération MP4 automatique (sans humains, animaux, oiseaux ni musique de fond).</p>
+              </div>
+
+              <!-- Banque d'images Pexels liée au sujet (téléchargement direct + utilisation vidéo) -->
+              <div class="pexels-panel" id="pexelsPanel">
+                <div class="control-label-row">
+                  <span class="ai-images-title">📷 Banque d'images Pexels en relation avec le sujet (sans humains, animaux ni oiseaux)</span>
+                  <a id="pexelsExternalLink" href="https://www.pexels.com/search/mosque%20architecture/" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-ghost">↗ Ouvrir Pexels.com</a>
+                </div>
+                <div class="pexels-toolbar">
+                  <input type="text" id="pexelsQueryInput" class="form-control form-control-sm" placeholder="Mots-clés Pexels / Wikimedia liés au sujet (ex: mosque architecture, desert stars)..." />
+                  <button type="button" class="btn btn-xs btn-secondary" id="pexelsSearchBtn">🔍 Chercher Pexels</button>
+                  <button type="button" class="btn btn-xs btn-secondary" id="wikimediaSearchBtn" title="Recherche gratuite illimitée sans clé API sur Wikimedia Commons">🌐 Wikimedia</button>
+                </div>
+                <div class="pexels-toolbar">
+                  <input type="text" id="pexelsUrlInput" class="form-control form-control-sm" placeholder="Ou collez un lien pexels.com/photo/... (ou ID) pour l'utiliser / télécharger..." />
+                  <button type="button" class="btn btn-xs btn-secondary" id="pexelsImportUrlBtn">➕ Charger lien</button>
+                  <input type="password" id="pexelsApiKeyInput" class="form-control form-control-sm" placeholder="Clé API Pexels gratuite (optionnel)" title="Optionnel : obtenez une clé gratuite sur pexels.com/api pour rechercher sur tout Pexels" />
+                </div>
+                <div class="pexels-results-strip" id="pexelsResultsStrip">
+                  <p class="muted small-note" style="margin:0;">Cliquez sur « 🔍 Chercher Pexels » pour afficher et télécharger directement des images Pexels liées au sujet.</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="studio-options-grid">
+              <div class="control-group">
+                <label for="studioAudioInput">Voix off personnalisée optionnelle (sans musique de fond — remplace la voix auto)</label>
+                <input type="file" id="studioAudioInput" class="form-control form-control-sm" accept="audio/*" />
+                <span class="muted small-note" id="audioStatusLabel">Mode actif : Voix neurale seule (aucune musique de fond)</span>
+              </div>
+
+              <div class="control-group">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="studioSafeZoneToggle" checked />
+                  <span>Afficher repères UI TikTok (aperçu)</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="studioRtlToggle" />
+                  <span>Forcer texte droite à gauche (RTL Arabe)</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="studioKaraokeToggle" checked />
+                  <span>Sous-titres karaoké (mot par mot)</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="studioCrossfadeToggle" checked />
+                  <span>Transitions douces (fondu enchaîné)</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="studio-actions">
+              <button type="button" class="btn btn-ghost" id="studioTestVoiceBtn" title="Écouter rapidement la 1ère phrase avec la voix choisie">🔈 Écouter 1 phrase</button>
+              <button type="button" class="btn btn-secondary" id="studioSpeakBtn">🔊 Générer &amp; Écouter le son</button>
+              <button type="button" class="btn btn-secondary" id="studioPlayBtn">▶ Aperçu animé</button>
+              <button type="button" class="btn btn-ghost" id="studioStopBtn">⏹ Stop</button>
+              <button type="button" class="btn btn-secondary" id="exportCoverBtn" title="Télécharger la 1ère image stylisée en .png pour la couverture TikTok">🖼️ Miniature .png</button>
+              <button type="button" class="btn btn-primary btn-export" id="studioExportBtn">
+                🎬 Exporter en MP4 (.mp4)
+              </button>
+            </div>
+
+            <div class="export-progress hidden" id="exportProgressBox">
+              <div class="progress-bar-track">
+                <div class="progress-bar-fill" id="exportProgressFill"></div>
+              </div>
+              <span id="exportStatusText">Préparation de l'encodage MP4 9:16...</span>
+            </div>
+          </div>
+
+          <!-- Prévisualisation Téléphone 9:16 -->
+          <div class="studio-preview-col">
+            <div class="phone-frame">
+              <div class="phone-notch"></div>
+              <canvas id="tiktokCanvas" width="720" height="1280"></canvas>
+              <div class="tiktok-ui-overlay" id="tiktokUiOverlay">
+                <div class="tt-right-icons">
+                  <div class="tt-icon">♥<span>12.4K</span></div>
+                  <div class="tt-icon">💬<span>482</span></div>
+                  <div class="tt-icon">🔖<span>1.9K</span></div>
+                  <div class="tt-icon">↗<span>Partager</span></div>
+                </div>
+                <div class="tt-bottom-meta">
+                  <strong>@VotreCompteDawah</strong>
+                  <p id="ttCaptionPreview">#islam #verite #spiritualite #tiktok</p>
+                </div>
+              </div>
+            </div>
+            <div class="preview-footer-info">
+              <span id="sceneCounterLabel">Scène 1 / 1</span>
+              <span id="totalDurationLabel">Durée estimée : ~4s</span>
+            </div>
+            <div class="caption-export-box" id="ttCaptionBox">
+              <div class="control-label-row">
+                <label for="ttCaptionOutput">📝 Légende &amp; Hashtags TikTok</label>
+                <button type="button" class="btn btn-xs btn-secondary" id="copyCaptionBtn">📋 Copier</button>
+              </div>
+              <textarea id="ttCaptionOutput" class="form-control" rows="3" readonly></textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ONGLET 2 : LA MEILLEURE PLATEFORME EXTERNE (CAPCUT SANS API) -->
+      <div class="tab-panel" id="platformsTab">
+        <div class="spoken-paste-box">
+          <label for="sharedSpokenScript">Texte parlé généré automatiquement (prêt à copier vers CapCut) :</label>
+          <div class="spoken-paste-row">
+            <textarea id="sharedSpokenScript" class="form-control" rows="3" dir="auto" placeholder="Le texte généré automatiquement apparaît ici..."></textarea>
+            <div class="spoken-paste-actions">
+              <button type="button" class="btn btn-sm btn-secondary" id="loadSampleBtn">⚡ Générer texte</button>
+              <button type="button" class="btn btn-sm btn-primary" id="copySpokenBtn">📋 Copier le texte</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="best-platform-hero" id="bestPlatformContainer"></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <!-- Bibliothèques & scripts (100% gratuit, sans compte ni clé API) -->
+  <script src="mp4-muxer.js"></script>
+  <script src="data.js"></script>
+  <script src="script_engine.js"></script>
+  <script src="studio.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
