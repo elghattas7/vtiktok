@@ -478,10 +478,11 @@ window.ScriptEngine = (function () {
   function detectTopicCategory(sujet) {
     const s = (sujet || "").toLowerCase();
     if (s.includes("مريم") || s.includes("العذراء") || s.includes("mary")) return "mary";
-    if (s.includes("عيسى") || s.includes("عيسي") || s.includes("jesus") || s.includes("الثالوث") || s.includes("المسيح")) return "jesus";
-    if (s.includes("القرآن") || s.includes("الكتاب المقدس") || s.includes("حفظ") || s.includes("المخطوطات") || s.includes("التحدي")) return "quran";
-    if (s.includes("العدل") || s.includes("ذنب") || s.includes("الخلاص") || s.includes("العمل") || s.includes("وساطة")) return "justice";
-    if (s.includes("يعتنق") || s.includes("قساوسة") || s.includes("المسلمين الجدد") || s.includes("ينتشر")) return "converts";
+    // "converts" AVANT "jesus" : "المسيحيين" contient "المسيح" et faussait la détection
+    if (/(يعتنق|قساوسة|المسلمين الجدد|ينتشر|يقرأ آلاف|convert|priest)/.test(s)) return "converts";
+    if (/(عيسى|عيسي|jesus|الثالوث|المسيح)/.test(s)) return "jesus";
+    if (/(القرآن|الكتاب المقدس|حفظ|المخطوطات|التحدي)/.test(s)) return "quran";
+    if (/(العدل|ذنب|الخلاص|العمل|وساطة)/.test(s)) return "justice";
     return "monotheism";
   }
 
@@ -612,6 +613,18 @@ window.ScriptEngine = (function () {
     return "standard";
   }
 
+  function estimateSpeechSeconds(lines, langue) {
+    const arr = Array.isArray(lines) ? lines : String(lines || "").split(/\r?\n+/).filter(Boolean);
+    if (arr.length === 0) return 0;
+    const joined = arr.join(" ");
+    const isCjk = /mandarin|chinois|japonais|coréen|coreen|中文|日本語|한국어/i.test(langue || "");
+    const speechSec = isCjk
+      ? joined.replace(/\s+/g, "").length / 4.2
+      : joined.trim().split(/\s+/).filter(Boolean).length / 2.25;
+    const pauseSec = Math.max(0, arr.length - 1) * 0.35;
+    return speechSec + pauseSec;
+  }
+
   function generateAutomaticScript({ langue, sujet, publicCible, structure }) {
     const pack = LANG_PACKS[langue] || LANG_PACKS["Français"];
     const category = detectTopicCategory(sujet);
@@ -626,37 +639,45 @@ window.ScriptEngine = (function () {
 
     const scriptLines = [];
     const arabicLines = [];
+    const pushPair = (loc, ar) => {
+      if (loc && !scriptLines.includes(loc)) {
+        scriptLines.push(loc);
+        arabicLines.push(ar || loc);
+      }
+    };
 
     // 1. Hook / Ouverture adaptée à la structure
-    scriptLines.push(linesPool[0]);
-    arabicLines.push(arPool[0] || linesPool[0]);
+    pushPair(linesPool[0], arPool[0]);
 
     const openerPack = STRUCTURE_OPENERS[langue] || STRUCTURE_OPENERS["Français"];
     if (archetype !== "standard" && openerPack[archetype]) {
-      scriptLines.push(openerPack[archetype]);
-      arabicLines.push(ARABIC_STRUCT_OPENERS[archetype] || arPool[1] || arPool[0]);
+      pushPair(openerPack[archetype], ARABIC_STRUCT_OPENERS[archetype] || arPool[1] || arPool[0]);
     }
 
-    // 2. Corps du script adapté au nombre d'étapes de structure.flow
-    const targetBodyCount = Math.max(2, Math.min(linesPool.length - 1, Math.max(2, flowSteps.length - 2)));
-    for (let i = 1; i <= targetBodyCount; i++) {
-      const idx = Math.min(i, linesPool.length - 1);
-      if (!scriptLines.includes(linesPool[idx])) {
-        scriptLines.push(linesPool[idx]);
-        arabicLines.push(arPool[Math.min(idx, arPool.length - 1)] || linesPool[idx]);
-      }
+    // 2. Corps complet du thème principal
+    for (let i = 1; i < linesPool.length; i++) {
+      pushPair(linesPool[i], arPool[Math.min(i, arPool.length - 1)]);
     }
-    // Ajouter les lignes restantes si la structure est longue (ex: 6-7 étapes)
-    if (flowSteps.length >= 5) {
-      for (let i = targetBodyCount + 1; i < linesPool.length; i++) {
-        if (!scriptLines.includes(linesPool[i])) {
-          scriptLines.push(linesPool[i]);
-          arabicLines.push(arPool[Math.min(i, arPool.length - 1)] || linesPool[i]);
-        }
+
+    // 3. Approfondissement depuis les autres thèmes complémentaires pour atteindre ≥ 90 secondes même hors-ligne
+    const complementaryOrder = ["monotheism", "quran", "justice", "converts", "jesus", "mary"].filter((k) => k !== category);
+    for (const key of complementaryOrder) {
+      if (estimateSpeechSeconds(scriptLines, langue) >= 94) break;
+      const extraLoc = pack.themes[key] || [];
+      const extraAr = ARABIC_THEMES[key] || [];
+      for (let i = 0; i < extraLoc.length; i++) {
+        if (estimateSpeechSeconds(scriptLines, langue) >= 94) break;
+        pushPair(extraLoc[i], extraAr[Math.min(i, extraAr.length - 1)]);
       }
     }
 
-    // 3. CTA / Conclusion
+    // Ajouter d'autres accroches de structure si encore < 92s
+    for (const [k, line] of Object.entries(openerPack)) {
+      if (estimateSpeechSeconds(scriptLines, langue) >= 92) break;
+      pushPair(line, ARABIC_STRUCT_OPENERS[k] || arPool[0]);
+    }
+
+    // 4. CTA / Conclusion
     scriptLines.push(pack.closing);
     arabicLines.push(ARABIC_CLOSING);
 
@@ -666,6 +687,7 @@ window.ScriptEngine = (function () {
       hookBadge: pack.hookBadge,
       ctaText: pack.cta,
       sceneCount: scriptLines.length,
+      estimatedSeconds: Math.round(estimateSpeechSeconds(scriptLines, langue)),
       category,
       archetype,
       audience: publicCible,
@@ -673,68 +695,200 @@ window.ScriptEngine = (function () {
     };
   }
 
+  // Légendes + hashtags TikTok dans les 10 langues (catégorie détectée depuis le sujet)
+  const CAPTION_PACK = {
+    "Français": {
+      jesus: "Pourquoi plus de 2 milliards de musulmans aiment et respectent Jésus ? Regardez jusqu'à la fin.",
+      mary: "Un chapitre entier du Coran porte le nom de Marie. Voici pourquoi.",
+      monotheism: "Un seul Créateur, un message universel transmis par tous les prophètes.",
+      quran: "Comment un livre de plus de 1400 ans est-il resté intact lettre pour lettre ?",
+      justice: "En Islam, personne ne porte la faute d'un autre. Un message de justice et de miséricorde.",
+      converts: "Pourquoi tant de personnes lisent le Coran et y trouvent la paix intérieure ?"
+    },
+    "Anglais": {
+      jesus: "Why do over 2 billion Muslims deeply love and honor Jesus? Watch till the end.",
+      mary: "An entire chapter of the Quran is named after Mary. Here is why.",
+      monotheism: "One Creator, one timeless message across all prophets.",
+      quran: "How has the Quran remained preserved word for word for over 1,400 years?",
+      justice: "In Islam, no soul bears the burden of another. A message of pure justice.",
+      converts: "Why are so many people reading the Quran with an open mind today?"
+    },
+    "Espagnol": {
+      jesus: "¿Por qué más de dos mil millones de musulmanes aman y respetan a Jesús? Mira hasta el final.",
+      mary: "Un capítulo entero del Corán lleva el nombre de María.",
+      monotheism: "Un solo Creador, un mensaje universal para toda la humanidad.",
+      quran: "¿Cómo se conservó el Corán intacto durante más de 1400 años?",
+      justice: "En el Islam nadie carga con la culpa de otro.",
+      converts: "¿Por qué miles de personas descubren el Islam cada año?"
+    },
+    "Mandarin (chinois)": {
+      jesus: "为什么全球超过20亿穆斯林深爱并尊敬耶稣？请看到最后。",
+      mary: "《古兰经》中有一整章以玛利亚命名，这是为什么？",
+      monotheism: "同一位造物主，所有先知传达的同一个信息。",
+      quran: "一本1400多年的书，为何能一字不差地保存至今？",
+      justice: "在伊斯兰教中，没有人需要背负他人的罪过。这是关于公正与慈悲的信息。",
+      converts: "为什么越来越多的人读完《古兰经》后找到了内心的平静？"
+    },
+    "Hindi": {
+      jesus: "दुनिया के 2 अरब से ज़्यादा मुसलमान ईसा (यीशु) से प्रेम और उनका सम्मान क्यों करते हैं? अंत तक देखें।",
+      mary: "क़ुरआन का एक पूरा अध्याय मरियम के नाम पर क्यों है?",
+      monotheism: "एक ही सृष्टिकर्ता, सभी पैगंबरों का एक ही संदेश।",
+      quran: "1400 साल पुरानी किताब आज भी शब्द-दर-शब्द सुरक्षित कैसे है?",
+      justice: "इस्लाम में कोई किसी दूसरे के पाप का बोझ नहीं उठाता। न्याय और दया का संदेश।",
+      converts: "क़ुरआन पढ़कर इतने लोगों को मन की शांति क्यों मिलती है?"
+    },
+    "Russe": {
+      jesus: "Почему более двух миллиардов мусульман любят и почитают Иисуса? Смотрите до конца.",
+      mary: "Целая глава Корана названа в честь Марии. Почему?",
+      monotheism: "Один Создатель — одно послание всех пророков.",
+      quran: "Как книга возрастом более 1400 лет сохранилась слово в слово?",
+      justice: "В Исламе никто не несёт бремя чужого греха. Послание справедливости и милосердия.",
+      converts: "Почему столько людей читают Коран и находят душевный покой?"
+    },
+    "Portugais": {
+      jesus: "Por que mais de 2 bilhões de muçulmanos amam e respeitam Jesus? Assista até o final.",
+      mary: "Um capítulo inteiro do Alcorão leva o nome de Maria. Veja por quê.",
+      monotheism: "Um só Criador, uma mensagem universal de todos os profetas.",
+      quran: "Como um livro com mais de 1.400 anos permaneceu intacto palavra por palavra?",
+      justice: "No Islã, ninguém carrega o pecado de outra pessoa. Uma mensagem de justiça e misericórdia.",
+      converts: "Por que tantas pessoas leem o Alcorão e encontram paz interior?"
+    },
+    "Japonais": {
+      jesus: "なぜ世界20億人以上のムスリムがイエスを愛し尊敬しているのか？最後までご覧ください。",
+      mary: "クルアーンにマリアの名を冠した章があるのはなぜ？",
+      monotheism: "唯一の創造主、すべての預言者に共通するメッセージ。",
+      quran: "1400年以上前の書物が一字一句変わらず保たれているのはなぜ？",
+      justice: "イスラムでは誰も他人の罪を背負いません。正義と慈悲のメッセージ。",
+      converts: "クルアーンを読んで心の平安を見つける人が増えているのはなぜ？"
+    },
+    "Allemand": {
+      jesus: "Warum lieben und ehren über 2 Milliarden Muslime Jesus? Schau bis zum Ende.",
+      mary: "Ein ganzes Kapitel des Korans trägt den Namen Marias. Warum?",
+      monotheism: "Ein Schöpfer, eine Botschaft aller Propheten.",
+      quran: "Wie blieb ein über 1400 Jahre altes Buch Wort für Wort erhalten?",
+      justice: "Im Islam trägt niemand die Schuld eines anderen. Eine Botschaft von Gerechtigkeit und Barmherzigkeit.",
+      converts: "Warum lesen so viele Menschen den Koran und finden inneren Frieden?"
+    },
+    "Coréen": {
+      jesus: "전 세계 20억 명 이상의 무슬림이 예수를 사랑하고 존경하는 이유는? 끝까지 보세요.",
+      mary: "꾸란에 마리아의 이름을 딴 장이 있는 이유는?",
+      monotheism: "한 분의 창조주, 모든 선지자의 같은 메시지.",
+      quran: "1400년이 넘은 책이 한 글자도 바뀌지 않고 보존된 비결은?",
+      justice: "이슬람에서는 누구도 다른 사람의 죄를 짊어지지 않습니다. 정의와 자비의 메시지.",
+      converts: "꾸란을 읽고 마음의 평화를 찾는 사람이 늘어나는 이유는?"
+    }
+  };
+
+  const HASHTAG_PACK = {
+    "Français": {
+      base: "#islam #foi #paix #verite #dawah",
+      fyp: "#pourtoi #fyp",
+      jesus: "#jesus #isa #prophete",
+      mary: "#marie #maryam #coran",
+      monotheism: "#dieu #createur #monotheisme",
+      quran: "#coran #savoir #histoire",
+      justice: "#justice #misericorde #sagesse",
+      converts: "#decouverte #conversion #sensdelavie"
+    },
+    "Anglais": {
+      base: "#islam #faith #truth #peace #dawah",
+      fyp: "#fyp #foryou",
+      jesus: "#jesus #prophet #isa",
+      mary: "#mary #maryam #quran",
+      monotheism: "#onegod #creator #monotheism",
+      quran: "#quran #preservation #wisdom",
+      justice: "#justice #mercy #purpose",
+      converts: "#revert #journey #openmind"
+    },
+    "Espagnol": {
+      base: "#islam #fe #verdad #paz #dawah",
+      fyp: "#parati #fyp",
+      jesus: "#jesus #profeta #isa",
+      mary: "#maria #maryam #coran",
+      monotheism: "#dios #creador #monoteismo",
+      quran: "#coran #sabiduria #historia",
+      justice: "#justicia #misericordia #proposito",
+      converts: "#descubrimiento #reflexion #conversion"
+    },
+    "Mandarin (chinois)": {
+      base: "#伊斯兰教 #信仰 #真理 #和平",
+      fyp: "#fyp #推荐",
+      jesus: "#耶稣 #先知",
+      mary: "#玛利亚 #古兰经",
+      monotheism: "#造物主 #独一神",
+      quran: "#古兰经 #智慧",
+      justice: "#公正 #慈悲",
+      converts: "#探索 #内心平静"
+    },
+    "Hindi": {
+      base: "#इस्लाम #आस्था #सच #शांति",
+      fyp: "#fyp #foryou",
+      jesus: "#ईसा #यीशु #पैगंबर",
+      mary: "#मरियम #क़ुरआन",
+      monotheism: "#एकेश्वर #सृष्टिकर्ता",
+      quran: "#क़ुरआन #ज्ञान",
+      justice: "#न्याय #दया",
+      converts: "#खोज #मनकीशांति"
+    },
+    "Russe": {
+      base: "#ислам #вера #истина #мир",
+      fyp: "#рекомендации #fyp",
+      jesus: "#иисус #пророк #иса",
+      mary: "#мария #марьям #коран",
+      monotheism: "#бог #создатель #единобожие",
+      quran: "#коран #мудрость",
+      justice: "#справедливость #милосердие",
+      converts: "#открытие #смыслжизни"
+    },
+    "Portugais": {
+      base: "#islam #fe #verdade #paz #dawah",
+      fyp: "#fyp #paravoce",
+      jesus: "#jesus #profeta #isa",
+      mary: "#maria #maryam #alcorao",
+      monotheism: "#deus #criador #monoteismo",
+      quran: "#alcorao #sabedoria #historia",
+      justice: "#justica #misericordia",
+      converts: "#descoberta #reflexao"
+    },
+    "Japonais": {
+      base: "#イスラム #信仰 #真実 #平和",
+      fyp: "#fyp #おすすめ",
+      jesus: "#イエス #預言者",
+      mary: "#マリア #クルアーン",
+      monotheism: "#創造主 #唯一神",
+      quran: "#クルアーン #知恵",
+      justice: "#正義 #慈悲",
+      converts: "#発見 #心の平安"
+    },
+    "Allemand": {
+      base: "#islam #glaube #wahrheit #frieden #dawah",
+      fyp: "#fyp #fürdich",
+      jesus: "#jesus #prophet #isa",
+      mary: "#maria #maryam #koran",
+      monotheism: "#gott #schöpfer #monotheismus",
+      quran: "#koran #weisheit",
+      justice: "#gerechtigkeit #barmherzigkeit",
+      converts: "#entdeckung #sinndeslebens"
+    },
+    "Coréen": {
+      base: "#이슬람 #믿음 #진실 #평화",
+      fyp: "#fyp #추천",
+      jesus: "#예수 #선지자",
+      mary: "#마리아 #꾸란",
+      monotheism: "#창조주 #유일신",
+      quran: "#꾸란 #지혜",
+      justice: "#정의 #자비",
+      converts: "#발견 #마음의평화"
+    }
+  };
+
   function generateCaptionAndHashtags({ langue, sujet, category }) {
     const cat = category || detectTopicCategory(sujet);
-    const captionsByLang = {
-      "Français": {
-        jesus: "Pourquoi plus de 2 milliards de musulmans aiment et respectent Jésus ? Découvrez la réponse.",
-        mary: "Un chapitre entier du Coran porte le nom de Marie. Voici pourquoi.",
-        monotheism: "Un seul Créateur, un message universel depuis toujours.",
-        quran: "Comment un livre de plus de 1400 ans est-il resté intact lettre pour lettre ?",
-        justice: "En Islam, personne ne porte la faute d'un autre. Découvrons ce message de paix.",
-        converts: "Pourquoi tant de personnes lisent le Coran et trouvent la paix intérieure ?"
-      },
-      "Anglais": {
-        jesus: "Why do over 2 billion Muslims deeply love and honor Jesus? Watch till the end.",
-        mary: "An entire chapter of the Quran is named after Mary. Here is why.",
-        monotheism: "One Creator, one timeless message across all prophets.",
-        quran: "How has the Quran remained preserved word for word for over 1,400 years?",
-        justice: "In Islam, no soul bears the burden of another. A message of pure justice.",
-        converts: "Why are so many people reading the Quran with an open mind today?"
-      },
-      "Espagnol": {
-        jesus: "¿Por qué más de dos mil millones de musulmanes aman y respetan a Jesús?",
-        mary: "Un capítulo entero del Corán lleva el nombre de María.",
-        monotheism: "Un solo Creador, un mensaje universal para toda la humanidad.",
-        quran: "¿Cómo se conservó el Corán intacto durante más de 1400 años?",
-        justice: "En el Islam nadie carga con la culpa de otro.",
-        converts: "¿Por qué miles de personas descubren el Islam cada año?"
-      }
-    };
-    const hashtagsByLang = {
-      "Français": {
-        base: "#islam #spiritualite #verite #foi #paix #coran #dawah",
-        jesus: "#jesus #prophete #isa",
-        mary: "#marie #maryam #coran",
-        quran: "#coran #miracle #savoir",
-        monotheism: "#dieu #createur #monotheisme",
-        justice: "#justice #misericorde #sagesse",
-        converts: "#decouverte #conversion #sensdelavie"
-      },
-      "Anglais": {
-        base: "#islam #truth #faith #peace #quran #spirituality #dawah",
-        jesus: "#jesus #prophet #isa",
-        mary: "#mary #maryam #quran",
-        quran: "#quran #preservation #wisdom",
-        monotheism: "#onegod #creator #monotheism",
-        justice: "#justice #mercy #purpose",
-        converts: "#revert #journey #openmind"
-      },
-      "Espagnol": {
-        base: "#islam #verdad #fe #paz #coran #espiritualidad",
-        jesus: "#jesus #profeta #isa",
-        mary: "#maria #maryam #coran",
-        quran: "#coran #sabiduria #historia",
-        monotheism: "#dios #creador #monoteismo",
-        justice: "#justicia #misericordia #proposito",
-        converts: "#descubrimiento #reflexion #islam"
-      }
-    };
-
-    const langCap = captionsByLang[langue] || captionsByLang["Anglais"];
-    const langTags = hashtagsByLang[langue] || hashtagsByLang["Anglais"];
-    const caption = langCap[cat] || langCap.monotheism;
-    const hashtags = `${langTags[cat] || ""} ${langTags.base}`.trim();
+    const caps = CAPTION_PACK[langue] || CAPTION_PACK["Anglais"];
+    const tags = HASHTAG_PACK[langue] || HASHTAG_PACK["Anglais"];
+    const caption = caps[cat] || caps.monotheism;
+    const all = [tags[cat] || "", tags.base, tags.fyp].join(" ").split(/\s+/).filter(Boolean);
+    const hashtags = [...new Set(all)].slice(0, 10).join(" ");
     return {
       caption,
       hashtags,
@@ -794,17 +948,37 @@ window.ScriptEngine = (function () {
     return { category, bank, specificScene, cleanTopicHint };
   }
 
-  function buildImagePromptsForScenes(scenes, sujet, mode = "multi", englishSubject = "") {
+  function buildImagePromptsForScenes(scenes, sujet, mode = "multi", englishSubject = "", maxImages = null) {
     const { bank, specificScene, cleanTopicHint } = buildSubjectVisualContext(sujet, englishSubject, scenes);
     const topicTag = cleanTopicHint ? `, visual atmosphere reflecting the theme: ${cleanTopicHint}` : "";
 
     if (mode === "single" || mode === "ai_single") {
       return [enforceSafeVisualPrompt(`${specificScene}${topicTag}`, false)];
     }
-    return scenes.map((sceneText, idx) => {
-      const base = idx === 0 ? specificScene : bank[idx % bank.length];
-      // Enrichir avec mots-clés contextuels si détectés dans la scène (toujours sans humains, animaux ni oiseaux)
-      const lower = (sceneText || "").toLowerCase();
+
+    const totalScenes = Math.max(1, scenes.length);
+    const targetCount = maxImages && Number.isFinite(Number(maxImages)) && Number(maxImages) > 0
+      ? Math.min(totalScenes, Math.max(1, Number(maxImages)))
+      : totalScenes;
+
+    const chosenIndices = [];
+    if (targetCount >= totalScenes) {
+      for (let i = 0; i < totalScenes; i++) chosenIndices.push(i);
+    } else {
+      for (let k = 0; k < targetCount; k++) {
+        const idx = Math.min(totalScenes - 1, Math.round((k * (totalScenes - 1)) / Math.max(1, targetCount - 1)));
+        if (!chosenIndices.includes(idx)) chosenIndices.push(idx);
+      }
+      for (let i = 0; chosenIndices.length < targetCount && i < totalScenes; i++) {
+        if (!chosenIndices.includes(i)) chosenIndices.push(i);
+      }
+      chosenIndices.sort((a, b) => a - b);
+    }
+
+    return chosenIndices.map((sceneIdx, imgOrder) => {
+      const sceneText = scenes[sceneIdx] || "";
+      const base = imgOrder === 0 ? specificScene : bank[(imgOrder + sceneIdx) % bank.length];
+      const lower = sceneText.toLowerCase();
       if (lower.includes("quran") || lower.includes("coran") || lower.includes("قرآن") || lower.includes("book") || lower.includes("livre")) {
         return enforceSafeVisualPrompt(
           `Illuminated historic Quran calligraphy manuscript in warm golden mosque sunlight${topicTag}, serene vertical 9:16, photorealistic, no watermark`,
@@ -817,7 +991,7 @@ window.ScriptEngine = (function () {
           false
         );
       }
-      return enforceSafeVisualPrompt(`${base}${idx === 0 ? topicTag : ""}`, false);
+      return enforceSafeVisualPrompt(`${base}${imgOrder === 0 ? topicTag : ""}`, false);
     });
   }
 
@@ -837,6 +1011,7 @@ window.ScriptEngine = (function () {
     NO_CREATURES_CONSTRAINT,
     NO_MUSIC_CONSTRAINT,
     NEGATIVE_PROMPT,
+    estimateSpeechSeconds,
     generateAutomaticScript,
     generateCaptionAndHashtags,
     buildImagePromptsForScenes,

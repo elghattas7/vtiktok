@@ -13,7 +13,11 @@ import json
 import os
 import random
 import re
+import shutil
 import socket
+import subprocess
+import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -68,15 +72,17 @@ def is_pexels_alt_safe(alt_text: str) -> bool:
     return not any(re.search(rf"\b{re.escape(w)}\b", lower) for w in PEXELS_FORBIDDEN_WORDS)
 
 
-def build_pexels_photo_entry(photo_id: str, title: str = "") -> dict:
+def build_pexels_photo_entry(photo_id: str, title: str = "", credit: str = "Pexels") -> dict:
     pid = str(photo_id).strip()
     return {
         "id": pid,
         "title": title or f"Pexels #{pid}",
-        "thumb_url": f"/api/pexels/download?id={pid}&w=400",
-        "preview_url": f"/api/pexels/download?id={pid}&w=720",
+        "provider": "pexels",
+        "thumb_url": f"https://images.pexels.com/photos/{pid}/pexels-photo-{pid}.jpeg?auto=compress&cs=tinysrgb&w=400",
+        "preview_url": f"https://images.pexels.com/photos/{pid}/pexels-photo-{pid}.jpeg?auto=compress&cs=tinysrgb&w=720",
         "download_url": f"/api/pexels/download?id={pid}&w=1080&download=1",
         "page_url": f"https://www.pexels.com/photo/{pid}/",
+        "credit": credit,
     }
 
 
@@ -88,10 +94,10 @@ def search_pexels_photos(query: str, category: str = "monotheism", api_key: str 
     excluded = {str(x).strip() for x in (exclude_ids or []) if x}
 
     if clean_key:
-        for try_page in ([page_num, 1] if page_num > 1 else [1]):
+        for try_page in [page_num, ((page_num) % 5) + 1]:
             api_url = (
                 "https://api.pexels.com/v1/search"
-                f"?query={urllib.parse.quote(clean_q)}&orientation=portrait&per_page=15&page={try_page}"
+                f"?query={urllib.parse.quote(clean_q)}&orientation=portrait&per_page=30&page={try_page}"
             )
             try:
                 req = urllib.request.Request(
@@ -106,13 +112,23 @@ def search_pexels_photos(query: str, category: str = "monotheism", api_key: str 
                     if not is_pexels_alt_safe(alt):
                         continue
                     pid = str(p.get("id") or "")
+                    src = p.get("src") or {}
                     if pid.isdigit():
-                        photos.append(build_pexels_photo_entry(pid, alt[:60] or f"Pexels #{pid}"))
+                        entry = build_pexels_photo_entry(
+                            pid,
+                            alt[:60] or f"Pexels #{pid}",
+                            f"Photo : {p.get('photographer')} (Pexels)" if p.get("photographer") else "Pexels",
+                        )
+                        if src.get("medium"):
+                            entry["thumb_url"] = src["medium"]
+                        if src.get("portrait") or src.get("large"):
+                            entry["preview_url"] = src.get("portrait") or src.get("large")
+                        photos.append(entry)
                 fresh = [ph for ph in photos if ph["id"] not in excluded]
-                chosen = fresh if len(fresh) >= 3 else photos
+                chosen = fresh if fresh else photos
                 if chosen:
                     random.shuffle(chosen)
-                    return {"ok": True, "source": "pexels-api", "query": clean_q, "page": try_page, "search_url": search_url, "photos": chosen[:8]}
+                    return {"ok": True, "source": "pexels-api", "query": clean_q, "page": try_page, "search_url": search_url, "photos": chosen[:10]}
             except Exception:
                 pass
 
@@ -125,7 +141,7 @@ def search_pexels_photos(query: str, category: str = "monotheism", api_key: str 
     random.shuffle(unseen_other)
     random.shuffle(seen_pool)
 
-    ordered = (unseen_cat + unseen_other + seen_pool)[:7]
+    ordered = (unseen_cat + unseen_other + seen_pool)[:8]
     photos = [build_pexels_photo_entry(x["id"], x["title"]) for x in ordered]
     return {"ok": True, "source": "pexels-curated", "query": clean_q, "page": page_num, "search_url": search_url, "photos": photos}
 
@@ -267,15 +283,33 @@ def generate_free_ai_image_to_video(
     return vid_bytes, (ct if ct.startswith("video/") else "video/mp4"), "ltx-video-i2v"
 
 
-def search_wikimedia_photos(query: str, limit: int = 8) -> dict:
+WIKIMEDIA_SORT_MODES = (
+    "relevance",
+    "create_timestamp_desc",
+    "last_edit_desc",
+    "incoming_links_desc",
+    "just_match",
+)
+STOCK_TITLE_BLACKLIST = re.compile(
+    r"\b(logo|map|flag|coat of arms|diagram|icon|stamp|poster|coin|banknote|screenshot|statue|painting|sculpture|drawing|illustration)\b",
+    re.I,
+)
+
+
+def search_wikimedia_photos(query: str, limit: int = 8, page: int = 1, sort: str = "relevance", exclude_ids=None) -> dict:
     """Recherche des photos libres de droits sur Wikimedia Commons (100% sans clé API), filtrées sans humains/animaux."""
     clean_q = (query or "mosque architecture").strip()
+    page_num = max(1, int(page or 1))
+    offset = (page_num - 1) * 20
+    sort_mode = sort if sort in WIKIMEDIA_SORT_MODES else "relevance"
+    excluded = {str(x).strip() for x in (exclude_ids or []) if x}
     api_url = (
         "https://commons.wikimedia.org/w/api.php"
         "?action=query&generator=search&gsrnamespace=6"
         f"&gsrsearch={urllib.parse.quote(clean_q + ' filetype:bitmap')}"
-        f"&gsrlimit={max(6, min(20, int(limit) * 2))}"
-        "&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=720&format=json"
+        f"&gsrsort={urllib.parse.quote(sort_mode)}"
+        f"&gsrlimit=25&gsroffset={offset}"
+        "&prop=imageinfo&iiprop=url|mime|size|extmetadata&iiurlwidth=1080&format=json"
     )
     req = urllib.request.Request(
         api_url,
@@ -285,35 +319,42 @@ def search_wikimedia_photos(query: str, limit: int = 8) -> dict:
         payload = json.loads(resp.read().decode("utf-8"))
     pages = (payload.get("query") or {}).get("pages") or {}
     photos = []
-    for page_id, page in pages.items():
-        infos = page.get("imageinfo") or []
+    for page_id, page_obj in sorted(pages.items(), key=lambda kv: kv[1].get("index", 0)):
+        pid_str = f"wm-{page_id}"
+        if pid_str in excluded:
+            continue
+        infos = page_obj.get("imageinfo") or []
         if not infos:
             continue
         info = infos[0]
         mime = (info.get("mime") or "").lower()
         if mime not in ("image/jpeg", "image/png", "image/webp"):
             continue
-        title = (page.get("title") or "").replace("File:", "")
+        if (info.get("width") or 0) < 700 or (info.get("height") or 0) < 500:
+            continue
+        title = (page_obj.get("title") or "").replace("File:", "")
         meta = info.get("extmetadata") or {}
         desc = (meta.get("ImageDescription") or {}).get("value") or ""
         plain_desc = re.sub(r"<[^>]+>", " ", f"{title} {desc}")
-        if not is_pexels_alt_safe(plain_desc):
+        if not is_pexels_alt_safe(plain_desc) or STOCK_TITLE_BLACKLIST.search(plain_desc):
             continue
-        thumb_url = info.get("thumburl") or info.get("url")
-        full_url = info.get("url") or thumb_url
-        if not thumb_url:
+        preview_url = info.get("thumburl") or info.get("url")
+        full_url = info.get("url") or preview_url
+        if not preview_url:
             continue
+        thumb_url = re.sub(r"/\d+px-", "/480px-", preview_url) if "/thumb/" in preview_url else preview_url
         photos.append({
-            "id": f"wm-{page_id}",
+            "id": pid_str,
             "title": re.sub(r"\.[a-z0-9]{2,5}$", "", title, flags=re.I)[:60],
+            "provider": "wikimedia",
             "thumb_url": thumb_url,
-            "preview_url": thumb_url,
-            "download_url": full_url,
+            "preview_url": preview_url,
+            "download_url": preview_url or full_url,
             "page_url": info.get("descriptionurl") or full_url,
         })
         if len(photos) >= limit:
             break
-    return {"ok": True, "source": "wikimedia", "query": clean_q, "photos": photos}
+    return {"ok": True, "source": "wikimedia", "query": clean_q, "page": page_num, "sort": sort_mode, "photos": photos}
 
 
 def generate_free_ai_video(prompt: str, negative_prompt: str, seed: int) -> tuple[bytes, str, str]:
@@ -393,6 +434,14 @@ try:
 except ImportError:
     HAS_EDGE_TTS = False
 
+FFMPEG_EXE = shutil.which("ffmpeg")
+if not FFMPEG_EXE:
+    try:
+        import imageio_ffmpeg
+        FFMPEG_EXE = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        FFMPEG_EXE = None
+
 PORT = int(os.environ.get("PORT", "8765"))
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -428,32 +477,44 @@ def google_tts_fallback(text: str, lang_code: str) -> bytes:
     return bytes(audio_bytes)
 
 
-async def edge_tts_line(text: str, voice: str, rate: str, lang_code: str) -> tuple[bytes, list]:
-    """Synthétise une ligne en MP3 avec edge-tts + timestamps WordBoundary, avec repli Google TTS."""
+async def edge_tts_line(text: str, voice: str, rate: str, lang_code: str, sem: asyncio.Semaphore | None = None) -> tuple[bytes, list, str]:
+    """Synthétise une ligne en MP3 avec edge-tts + timestamps WordBoundary, avec 1 retry puis repli Google TTS."""
     if HAS_EDGE_TTS and voice:
-        try:
-            communicate = edge_tts.Communicate(text, voice, rate=rate or "+0%", boundary="WordBoundary")
-            buf = bytearray()
-            words = []
-            async for chunk in communicate.stream():
-                ctype = chunk.get("type")
-                if ctype == "audio":
-                    buf.extend(chunk["data"])
-                elif ctype == "WordBoundary":
-                    offset_s = (chunk.get("offset") or 0) / 10_000_000.0
-                    dur_s = (chunk.get("duration") or 0) / 10_000_000.0
-                    w_text = (chunk.get("text") or "").strip()
-                    if w_text:
-                        words.append({"text": w_text, "start": round(offset_s, 3), "end": round(offset_s + dur_s, 3)})
-            if len(buf) > 0:
-                return bytes(buf), words
-        except Exception:
-            pass
-    return google_tts_fallback(text, lang_code), []
+        for attempt in range(2):
+            try:
+                async def _run_edge():
+                    communicate = edge_tts.Communicate(text, voice, rate=rate or "+0%", boundary="WordBoundary")
+                    buf = bytearray()
+                    words = []
+                    async for chunk in communicate.stream():
+                        ctype = chunk.get("type")
+                        if ctype == "audio":
+                            buf.extend(chunk["data"])
+                        elif ctype == "WordBoundary":
+                            offset_s = (chunk.get("offset") or 0) / 10_000_000.0
+                            dur_s = (chunk.get("duration") or 0) / 10_000_000.0
+                            w_text = (chunk.get("text") or "").strip()
+                            if w_text:
+                                words.append({"text": w_text, "start": round(offset_s, 3), "end": round(offset_s + dur_s, 3)})
+                    return bytes(buf), words
+
+                if sem is not None:
+                    async with sem:
+                        audio_bytes, words = await _run_edge()
+                else:
+                    audio_bytes, words = await _run_edge()
+                if len(audio_bytes) > 0:
+                    return audio_bytes, words, "edge-tts"
+            except Exception:
+                if attempt == 0:
+                    await asyncio.sleep(0.35)
+                    continue
+    return google_tts_fallback(text, lang_code), [], "google-tts"
 
 
 async def synthesize_lines(lines, voice: str, rate: str, lang_code: str):
-    tasks = [edge_tts_line(line, voice, rate, lang_code) for line in lines]
+    sem = asyncio.Semaphore(4)
+    tasks = [edge_tts_line(line, voice, rate, lang_code, sem=sem) for line in lines]
     return await asyncio.gather(*tasks)
 
 
@@ -488,6 +549,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Expose-Headers", "X-AI-Provider")
+        if self.path.startswith("/api/"):
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         super().end_headers()
 
     def do_OPTIONS(self):
@@ -505,7 +568,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/health":
-            self.send_json(200, {"ok": True, "edge_tts": HAS_EDGE_TTS})
+            self.send_json(200, {"ok": True, "edge_tts": HAS_EDGE_TTS, "ffmpeg": bool(FFMPEG_EXE)})
             return
 
         if parsed.path == "/api/image":
@@ -581,6 +644,50 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 self.send_json(502, {"ok": False, "error": str(exc)})
             return
 
+        if parsed.path == "/api/image_proxy":
+            qs = urllib.parse.parse_qs(parsed.query)
+            remote_url = (qs.get("url", [""])[0] or "").strip()
+            if not is_safe_public_https_url(remote_url):
+                self.send_json(400, {"ok": False, "error": "URL image invalide ou non autorisée"})
+                return
+            try:
+                img_data = b""
+                ct = "image/jpeg"
+                last_exc = None
+                for attempt in range(2):
+                    try:
+                        req = urllib.request.Request(
+                            remote_url,
+                            headers={
+                                "User-Agent": "TikTokDawahStudio/1.0 (contact: local-studio@example.org) Python-urllib/3",
+                                "Accept": "image/*,*/*;q=0.8",
+                            },
+                        )
+                        with urllib.request.urlopen(req, timeout=25) as resp:
+                            img_data = resp.read()
+                            ct = resp.headers.get("Content-Type", "image/jpeg")
+                        last_exc = None
+                        break
+                    except urllib.error.HTTPError as he:
+                        last_exc = he
+                        if he.code == 429 and attempt == 0:
+                            time.sleep(0.8)
+                            continue
+                        raise
+                if last_exc:
+                    raise last_exc
+                if not ct.lower().startswith("image/"):
+                    self.send_json(502, {"ok": False, "error": f"Type non image: {ct}"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", ct)
+                self.send_header("Content-Length", str(len(img_data)))
+                self.end_headers()
+                self.wfile.write(img_data)
+            except Exception as exc:
+                self.send_json(502, {"ok": False, "error": str(exc)})
+            return
+
         if parsed.path == "/api/video_proxy":
             qs = urllib.parse.parse_qs(parsed.query)
             remote_url = (qs.get("url", [""])[0] or "").strip()
@@ -606,6 +713,43 @@ class StudioHandler(SimpleHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         length = int(self.headers.get("Content-Length", "0") or 0)
+
+        if parsed.path == "/api/remux_mp4":
+            if not FFMPEG_EXE:
+                self.send_json(501, {"ok": False, "error": "FFmpeg non disponible sur le serveur"})
+                return
+            if length <= 0 or length > 200 * 1024 * 1024:
+                self.send_json(400, {"ok": False, "error": "Taille vidéo invalide (max 200 Mo)"})
+                return
+            raw_video = self.rfile.read(length)
+            try:
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    in_path = os.path.join(tmpdir, "input.webm")
+                    out_path = os.path.join(tmpdir, "output.mp4")
+                    with open(in_path, "wb") as f:
+                        f.write(raw_video)
+                    cmd = [
+                        FFMPEG_EXE, "-y", "-i", in_path,
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                        "-movflags", "+faststart",
+                        out_path,
+                    ]
+                    proc = subprocess.run(cmd, capture_output=True, timeout=240)
+                    if proc.returncode != 0 or not os.path.exists(out_path):
+                        err_msg = proc.stderr.decode("utf-8", "ignore")[-300:]
+                        raise RuntimeError(f"Échec conversion FFmpeg : {err_msg}")
+                    with open(out_path, "rb") as f:
+                        mp4_bytes = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Length", str(len(mp4_bytes)))
+                self.end_headers()
+                self.wfile.write(mp4_bytes)
+            except Exception as exc:
+                self.send_json(502, {"ok": False, "error": str(exc)})
+            return
+
         raw = self.rfile.read(length) if length > 0 else b"{}"
         try:
             data = json.loads(raw.decode("utf-8"))
@@ -623,13 +767,15 @@ class StudioHandler(SimpleHTTPRequestHandler):
             lang_code = data.get("lang", "fr-FR")
             try:
                 results = asyncio.run(synthesize_lines(lines, voice, rate, lang_code))
-                encoded = [base64.b64encode(b).decode("ascii") for b, _ in results]
-                words_list = [w for _, w in results]
+                encoded = [base64.b64encode(b).decode("ascii") for b, _, _ in results]
+                words_list = [w for _, w, _ in results]
+                fallback_count = sum(1 for _, _, eng in results if eng != "edge-tts")
                 self.send_json(
                     200,
                     {
                         "ok": True,
-                        "engine": "edge-tts" if HAS_EDGE_TTS else "google-tts",
+                        "engine": "edge-tts" if (HAS_EDGE_TTS and fallback_count < len(results)) else "google-tts",
+                        "fallback_count": fallback_count,
                         "chunks": encoded,
                         "words": words_list,
                     },
@@ -654,8 +800,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/wikimedia/search":
             query = (data.get("query") or "").strip()
             limit = int(data.get("limit") or 8)
+            page = int(data.get("page") or 1)
+            sort = (data.get("sort") or "relevance").strip()
+            exclude_ids = data.get("exclude_ids") or []
             try:
-                result = search_wikimedia_photos(query, limit=limit)
+                result = search_wikimedia_photos(query, limit=limit, page=page, sort=sort, exclude_ids=exclude_ids)
                 self.send_json(200, result)
             except Exception as exc:
                 self.send_json(502, {"ok": False, "error": str(exc)})
@@ -719,11 +868,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
             public_cible = (data.get("public_cible") or "").strip()
             structure_title = (data.get("structure_title") or "").strip()
             structure_flow = (data.get("structure_flow") or "Hook -> Value -> CTA").strip()
+            hook_only = bool(data.get("hook_only"))
             try:
-                lines = generate_free_ai_script(langue, sujet, public_cible, structure_title, structure_flow)
-                if not lines:
+                result = generate_free_ai_script(langue, sujet, public_cible, structure_title, structure_flow, hook_only=hook_only)
+                if not result.get("hookBadge") and not result.get("lines"):
                     raise RuntimeError("Réponse IA vide")
-                self.send_json(200, {"ok": True, "lines": lines})
+                self.send_json(200, {"ok": True, **result})
             except Exception as exc:
                 self.send_json(502, {"ok": False, "error": str(exc)})
             return
@@ -731,44 +881,128 @@ class StudioHandler(SimpleHTTPRequestHandler):
         self.send_json(404, {"ok": False, "error": "Endpoint inconnu"})
 
 
-def generate_free_ai_script(langue: str, sujet: str, public_cible: str, structure_title: str, structure_flow: str) -> list[str]:
-    """Génère un script vocal TikTok structuré gratuitement via Pollinations Text API (sans clé)."""
-    system_prompt = (
-        "You are an expert respectful Da'wah TikTok scriptwriter. "
-        "Write ONLY the spoken voiceover sentences in the requested language, ONE short punchy sentence per line. "
-        "Do NOT include scene numbers, labels (like Hook:, CTA:), emojis, markdown, or stage directions. "
-        "Do NOT quote Quran verses verbatim; instead paraphrase respectfully (e.g., 'In the Quran, God tells us...'). "
-        "Never attack or mock any belief. End with a warm invitation to follow and send a message to learn more about Islam."
-    )
-    user_prompt = (
-        f"Language: {langue}\n"
-        f"Topic (in Arabic, translate/adapt naturally into {langue}): {sujet}\n"
-        f"Target audience: {public_cible}\n"
-        f"Narrative structure: {structure_title} ({structure_flow})\n"
-        "Write 5 to 7 short spoken sentences following each step of the narrative structure in order."
-    )
-    payload = {
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "model": "openai",
-        "private": True,
-    }
+def _call_pollinations_chat(messages: list[dict], timeout_sec: int = 45) -> str:
+    payload = {"messages": messages, "model": "openai", "private": True}
     req = urllib.request.Request(
         "https://text.pollinations.ai/",
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
     )
-    with urllib.request.urlopen(req, timeout=35) as resp:
-        raw_text = resp.read().decode("utf-8", "ignore").strip()
+    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        return resp.read().decode("utf-8", "ignore").strip()
 
-    lines = []
+
+def _estimate_spoken_seconds(lines: list[str], langue: str) -> float:
+    joined = " ".join(lines)
+    is_cjk = any(k in (langue or "").lower() for k in ("mandarin", "chinois", "japonais", "coréen", "coreen"))
+    speech_sec = (len(re.sub(r"\s+", "", joined)) / 4.2) if is_cjk else (len(joined.split()) / 2.25)
+    pause_sec = max(0, len(lines) - 1) * 0.35
+    return speech_sec + pause_sec
+
+
+def _parse_hook_and_lines(raw_text: str) -> tuple[str, list[str]]:
+    hook_badge = ""
+    body_lines = []
     for raw_line in raw_text.splitlines():
-        clean = re.sub(r"^\s*(?:[-*•]|\d+[.)]|\[[^\]]+\]|(?:Hook|CTA|Myth|Fact|Proof|Conclusion|Step\s*\d+|Sc[eè]ne\s*\d+)\s*:)\s*", "", raw_line, flags=re.I).strip()
-        if clean and len(clean) > 3:
-            lines.append(clean)
-    return lines[:10]
+        trimmed = raw_line.strip()
+        if not trimmed or trimmed == "---":
+            continue
+        m_hook = re.match(r"^(?:HOOK|BANDEAU|TITLE)\s*:\s*(.+)$", trimmed, flags=re.I)
+        if m_hook and not hook_badge:
+            hook_badge = m_hook.group(1).strip().strip('"').strip("'")[:60]
+            continue
+        clean = re.sub(
+            r"^\s*(?:[-*•]|\d+[.)]|\[[^\]]+\]|(?:Hook|CTA|Myth|Fact|Proof|Conclusion|Step\s*\d+|Sc[eè]ne\s*\d+)\s*:)\s*",
+            "",
+            trimmed,
+            flags=re.I,
+        ).strip()
+        if clean and len(clean) > 3 and not clean.startswith("```"):
+            body_lines.append(clean)
+    return hook_badge, body_lines
+
+
+def generate_free_ai_script(
+    langue: str,
+    sujet: str,
+    public_cible: str,
+    structure_title: str,
+    structure_flow: str,
+    hook_only: bool = False,
+) -> dict:
+    """Génère un bandeau Hook + un script vocal long (>= 90s) gratuitement via Pollinations Text API."""
+    if hook_only:
+        hook_raw = _call_pollinations_chat([
+            {
+                "role": "system",
+                "content": (
+                    "Write ONLY one catchy 3 to 6 word top banner hook (with 1 relevant emoji) for a respectful Da'wah TikTok video, "
+                    "in the requested language. Return ONLY the banner text, nothing else."
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"Language: {langue}\n"
+                    f"Topic (adapt naturally into {langue}): {sujet}\n"
+                    f"Audience: {public_cible}\n"
+                    f"Structure: {structure_title}"
+                ),
+            },
+        ], timeout_sec=25)
+        hook_line = next((l.strip().strip('"') for l in hook_raw.splitlines() if l.strip()), "")
+        hook_line = re.sub(r"^(?:HOOK|BANDEAU)\s*:\s*", "", hook_line, flags=re.I).strip()[:60]
+        return {"hookBadge": hook_line, "lines": []}
+
+    system_prompt = (
+        "You are an expert respectful Da'wah TikTok scriptwriter. "
+        "Your script MUST be LONG enough to last AT LEAST 90 to 110 seconds when spoken aloud at natural pace "
+        "(write 22 to 28 distinct spoken sentences, totaling at least 260 to 330 words — or 480 to 620 characters for Chinese/Japanese/Korean). "
+        "Output EXACTLY in this format:\n"
+        "HOOK: <short 3 to 6 word catchy top banner hook in the requested language with 1 relevant emoji>\n"
+        "---\n"
+        "<22 to 28 spoken voiceover sentences, ONE sentence per line>\n\n"
+        "Rules for the spoken lines:\n"
+        "- Write ONLY spoken sentences in the requested language, no scene numbers, no labels (no Hook:, Body:, CTA:), no markdown, no emojis in script lines.\n"
+        "- Follow every step of the narrative structure thoroughly with rich storytelling, clear logical explanations, historical/spiritual context, and emotional resonance.\n"
+        "- Do NOT quote Quran verses verbatim; instead paraphrase respectfully (e.g., 'In the Quran, God informs us...').\n"
+        "- Never attack or mock any belief. End the final 1-2 lines with a warm invitation to follow and send a direct message to learn more about Islam."
+    )
+    user_prompt = (
+        f"Language: {langue}\n"
+        f"Topic (in Arabic, translate and explore deeply in {langue}): {sujet}\n"
+        f"Target audience: {public_cible}\n"
+        f"Narrative structure: {structure_title} ({structure_flow})\n"
+        "Generate the HOOK line, then '---', then 22 to 28 rich spoken sentences (>= 260 words total so the video exceeds 90 seconds)."
+    )
+    raw_text = _call_pollinations_chat(
+        [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+        timeout_sec=45,
+    )
+    hook_badge, lines = _parse_hook_and_lines(raw_text)
+
+    # Si l'IA a généré un texte trop court (< 90s), demander un approfondissement fluide
+    if lines and _estimate_spoken_seconds(lines, langue) < 90:
+        try:
+            ext_prompt = (
+                f"The script so far in {langue} is too short for a 90-second video. "
+                f"Write 10 to 14 MORE detailed spoken sentences in {langue} on the topic '{sujet}' for '{public_cible}' "
+                "that deepen the explanation, add concrete reflection, and conclude with a warm invitation to follow and message. "
+                "Return ONLY the new sentences, one per line, no labels, no numbering."
+            )
+            ext_raw = _call_pollinations_chat([
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+                {"role": "assistant", "content": raw_text},
+                {"role": "user", "content": ext_prompt},
+            ], timeout_sec=35)
+            _, extra_lines = _parse_hook_and_lines(ext_raw)
+            if extra_lines:
+                lines.extend(extra_lines)
+        except Exception:
+            pass
+
+    return {"hookBadge": hook_badge, "lines": lines[:34]}
 
 
 if __name__ == "__main__":

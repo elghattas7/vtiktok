@@ -247,7 +247,7 @@ window.TIKTOK_DATA = {
     { id: 32, title: "هيكل الصدمة العاطفية", flow: "Hook → موقف مؤثر → الدليل → الرسالة النهائية" }
   ],
 
-  defaultPromptTemplate: `ك خبير دعوي وخبير في صناعة فيديوهات TikTok وReels الناجحة، أريد منك صناعة فيديو دعوي احترافي وقوي جدًا لإقناع غير المسلمين بالإسلام.
+  defaultPromptTemplate: `بصفتك خبيرًا دعويًا وخبيرًا في صناعة فيديوهات TikTok وReels الناجحة، أريد منك صناعة فيديو دعوي احترافي وقوي جدًا لإقناع غير المسلمين بالإسلام.
 
 الموضوع: [sujet]
 الجمهور المستهدف: [public]
@@ -356,9 +356,9 @@ If Abraham, Moses, Jesus, and Muhammad all shared the exact same core message...
 Follow and message me today to discover the truth about Islam.`,
     "Espagnol": `¿Sabías que más de dos mil millones de musulmanes aman y respetan profundamente a Jesús?
 La mayoría de la gente se sorprende al descubrir esto.
-En el Corán, Dios nos informa sobre el nacimiento milagroso de Jesús y dedica un capítulo entero a honorar a la Virgen María.
+En el Corán, Dios nos informa sobre el nacimiento milagroso de Jesús y dedica un capítulo entero a honrar a la Virgen María.
 Jesús invitó a la humanidad a adorar únicamente al Creador del universo.
 Si todos los profetas trajeron el mismo mensaje de verdad y paz... ¿qué descubrirías si leyeras el Corán sin prejuicios?
-Sígueme y escríbeme un message para conocer más sobre el Islam.`
+Sígueme y escríbeme un mensaje para conocer más sobre el Islam.`
   }
 };

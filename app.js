@@ -1,10 +1,9 @@
-// Application principale : 4 variables, traduction arabe, voix synchronisée, images IA gratuites & MP4 automatique
+// Application principale : 4 variables, génération IA automatique (≥ 90s + hook), traduction arabe, voix & banques d'images
 
 (function () {
   const DATA = window.TIKTOK_DATA;
-  const STORAGE_TEMPLATE_KEY = "tiktok_dawah_prompt_template_v2";
-  const STORAGE_HISTORY_KEY = "tiktok_dawah_history_v1";
   const STORAGE_PEXELS_KEY = "tiktok_dawah_pexels_api_key_v1";
+  const STORAGE_DRAFT_KEY = "tiktok_dawah_draft_v1";
 
   const state = {
     langue: DATA.langues[0].name,
@@ -12,16 +11,14 @@
     publicCible: DATA.langues[0].defaultPublic,
     sujet: DATA.sujets[0],
     structure: DATA.structures[0],
-    template: localStorage.getItem(STORAGE_TEMPLATE_KEY) || DATA.defaultPromptTemplate,
-    history: JSON.parse(localStorage.getItem(STORAGE_HISTORY_KEY) || "[]"),
-    lastGeneratedMp4Url: null,
     userEditedStudioScript: false,
-    hasUploadedAudio: false
+    hasUploadedAudio: false,
+    serverAvailable: false,
+    hasFfmpeg: false
   };
 
   const els = {
     langueSelect: document.getElementById("langueSelect"),
-    langueBadge: document.getElementById("langueBadge"),
     customLangueInput: document.getElementById("customLangueInput"),
     applyCustomLangueBtn: document.getElementById("applyCustomLangueBtn"),
 
@@ -41,63 +38,26 @@
     structureCount: document.getElementById("structureCount"),
     structureFlowPreview: document.getElementById("structureFlowPreview"),
 
-    activeSummaryPills: document.getElementById("activeSummaryPills"),
-    generatedPrompt: document.getElementById("generatedPrompt"),
-    promptStats: document.getElementById("promptStats"),
-    copyPromptBtn: document.getElementById("copyPromptBtn"),
-    downloadPromptBtn: document.getElementById("downloadPromptBtn"),
-    toggleTemplateBtn: document.getElementById("toggleTemplateBtn"),
-    templateEditorBox: document.getElementById("templateEditorBox"),
-    templateTextarea: document.getElementById("templateTextarea"),
-    resetTemplateBtn: document.getElementById("resetTemplateBtn"),
-    aiWritersContainer: document.getElementById("aiWritersContainer"),
-
-    randomComboBtn: document.getElementById("randomComboBtn"),
-    quickAutoMp4Btn: document.getElementById("quickAutoMp4Btn"),
-    saveComboBtn: document.getElementById("saveComboBtn"),
-    toggleHistoryBtn: document.getElementById("toggleHistoryBtn"),
-    closeHistoryBtn: document.getElementById("closeHistoryBtn"),
-    clearHistoryBtn: document.getElementById("clearHistoryBtn"),
-    historyDrawer: document.getElementById("historyDrawer"),
-    historyList: document.getElementById("historyList"),
-    historyCount: document.getElementById("historyCount"),
-
-    // Pipeline automatique & réglages rapides
-    runAutoMp4Btn: document.getElementById("runAutoMp4Btn"),
-    quickVoiceSelect: document.getElementById("quickVoiceSelect"),
-    quickVisualMode: document.getElementById("quickVisualMode"),
-    quickVoiceRate: document.getElementById("quickVoiceRate"),
-    autoStepsTracker: document.getElementById("autoStepsTracker"),
-    autoProgressBox: document.getElementById("autoProgressBox"),
-    autoProgressFill: document.getElementById("autoProgressFill"),
-    autoStatusText: document.getElementById("autoStatusText"),
-    autoResultBox: document.getElementById("autoResultBox"),
-    autoResultVideo: document.getElementById("autoResultVideo"),
-    autoResultTitle: document.getElementById("autoResultTitle"),
-    autoResultMeta: document.getElementById("autoResultMeta"),
-    autoResultDownloadLink: document.getElementById("autoResultDownloadLink"),
-    autoOpenCapcutBtn: document.getElementById("autoOpenCapcutBtn"),
-
-    sharedSpokenScript: document.getElementById("sharedSpokenScript"),
-    loadSampleBtn: document.getElementById("loadSampleBtn"),
-    copySpokenBtn: document.getElementById("copySpokenBtn"),
-    bestPlatformContainer: document.getElementById("bestPlatformContainer"),
-
     // Studio MP4 + Traduction arabe + Voix + Images IA
+    resetDraftBtn: document.getElementById("resetDraftBtn"),
     studioScriptInput: document.getElementById("studioScriptInput"),
+    scriptLiveMeta: document.getElementById("scriptLiveMeta"),
+    aiScriptStatus: document.getElementById("aiScriptStatus"),
     arabicTranslationOutput: document.getElementById("arabicTranslationOutput"),
     translateArabicBtn: document.getElementById("translateArabicBtn"),
-    studioAutoGenerateScriptBtn: document.getElementById("studioAutoGenerateScriptBtn"),
     studioAiGenerateScriptBtn: document.getElementById("studioAiGenerateScriptBtn"),
     studioSplitBtn: document.getElementById("studioSplitBtn"),
     studioVoiceSelect: document.getElementById("studioVoiceSelect"),
+    studioVoiceRate: document.getElementById("studioVoiceRate"),
     studioVisualMode: document.getElementById("studioVisualMode"),
+    aiImageCountSelect: document.getElementById("aiImageCountSelect"),
     studioThemeSelect: document.getElementById("studioThemeSelect"),
     studioDurationInput: document.getElementById("studioDurationInput"),
     durationValLabel: document.getElementById("durationValLabel"),
     studioPauseInput: document.getElementById("studioPauseInput"),
     pauseValLabel: document.getElementById("pauseValLabel"),
     studioHookBadge: document.getElementById("studioHookBadge"),
+    generateAiHookBtn: document.getElementById("generateAiHookBtn"),
     studioCtaText: document.getElementById("studioCtaText"),
     generateAiImagesBtn: document.getElementById("generateAiImagesBtn"),
     aiImagesStrip: document.getElementById("aiImagesStrip"),
@@ -124,8 +84,10 @@
     copyCaptionBtn: document.getElementById("copyCaptionBtn"),
     studioTestVoiceBtn: document.getElementById("studioTestVoiceBtn"),
     studioPlayBtn: document.getElementById("studioPlayBtn"),
+    studioPauseBtn: document.getElementById("studioPauseBtn"),
     studioSpeakBtn: document.getElementById("studioSpeakBtn"),
     studioStopBtn: document.getElementById("studioStopBtn"),
+    studioSeekSlider: document.getElementById("studioSeekSlider"),
     exportCoverBtn: document.getElementById("exportCoverBtn"),
     studioExportBtn: document.getElementById("studioExportBtn"),
     serverStatusPill: document.getElementById("serverStatusPill"),
@@ -142,6 +104,22 @@
     toast.textContent = message;
     els.toastContainer.appendChild(toast);
     setTimeout(() => toast.remove(), 3400);
+  }
+
+  // Téléchargement compatible Chrome, Brave et Firefox (lien attaché au DOM)
+  function triggerBlobDownload(blobOrUrl, filename) {
+    const isBlob = blobOrUrl instanceof Blob;
+    const url = isBlob ? URL.createObjectURL(blobOrUrl) : blobOrUrl;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    if (isBlob) {
+      setTimeout(() => URL.revokeObjectURL(url), 6000);
+    }
   }
 
   async function copyToClipboard(text, successMsg = "Copié dans le presse-papiers !") {
@@ -180,11 +158,10 @@
     els.langueSelect.value = state.langue;
   }
 
-  // Remplit les deux sélecteurs de voix adaptés à la langue choisie
+  // Remplit le sélecteur de voix adapté à la langue choisie
   function populateVoicesForLanguage() {
     let voices = state.langueObj && state.langueObj.voices ? state.langueObj.voices : null;
     if (!voices) {
-      // Langue personnalisée : proposer les voix arabes/anglaises/françaises
       voices = [
         { id: "ar-SA-HamedNeural", label: "Hamed (Homme • Arabe)" },
         { id: "ar-SA-ZariyahNeural", label: "Zariyah (Femme • Arabe)" },
@@ -193,15 +170,15 @@
       ];
     }
 
-    [els.studioVoiceSelect, els.quickVoiceSelect].forEach((sel) => {
-      sel.innerHTML = "";
+    if (els.studioVoiceSelect) {
+      els.studioVoiceSelect.innerHTML = "";
       voices.forEach((v) => {
         const opt = document.createElement("option");
         opt.value = v.id;
         opt.textContent = v.label;
-        sel.appendChild(opt);
+        els.studioVoiceSelect.appendChild(opt);
       });
-    });
+    }
 
     window.TikTokStudio.clearTtsAudio();
   }
@@ -300,13 +277,78 @@
     });
   }
 
-  function buildPrompt() {
-    const structureStr = `${state.structure.title} (${state.structure.flow})`;
-    return state.template
-      .replace(/\[\s*sujet\s*\]/gi, state.sujet)
-      .replace(/\[\s*public\s*\]/gi, state.publicCible)
-      .replace(/\[\s*langue\s*\]/gi, state.langue)
-      .replace(/\[\s*structure\s*\]/gi, structureStr);
+  let draftSaveTimer = null;
+  function saveDraft() {
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = setTimeout(() => {
+      try {
+        const draft = {
+          langue: state.langue,
+          publicCible: state.publicCible,
+          sujet: state.sujet,
+          structureId: state.structure && state.structure.id,
+          scriptText: els.studioScriptInput ? els.studioScriptInput.value : "",
+          arabicText: els.arabicTranslationOutput ? els.arabicTranslationOutput.value : "",
+          hookBadge: els.studioHookBadge ? els.studioHookBadge.value : "",
+          ctaText: els.studioCtaText ? els.studioCtaText.value : "",
+          theme: els.studioThemeSelect ? els.studioThemeSelect.value : "nightGold",
+          voiceId: els.studioVoiceSelect ? els.studioVoiceSelect.value : "",
+          voiceRate: els.studioVoiceRate ? els.studioVoiceRate.value : "+0%",
+          visualMode: els.studioVisualMode ? els.studioVisualMode.value : "ai_multi",
+          aiImageCount: els.aiImageCountSelect ? els.aiImageCountSelect.value : "6",
+          userEditedStudioScript: state.userEditedStudioScript
+        };
+        localStorage.setItem(STORAGE_DRAFT_KEY, JSON.stringify(draft));
+      } catch {}
+    }, 300);
+  }
+
+  function restoreDraft() {
+    try {
+      const raw = localStorage.getItem(STORAGE_DRAFT_KEY);
+      if (!raw) return false;
+      const d = JSON.parse(raw);
+      if (!d || !d.scriptText || !d.scriptText.trim()) return false;
+      if (d.langue) {
+        state.langue = d.langue;
+        state.langueObj = DATA.langues.find((l) => l.name === d.langue) || null;
+      }
+      if (d.publicCible) state.publicCible = d.publicCible;
+      if (d.sujet) state.sujet = d.sujet;
+      if (d.structureId) {
+        state.structure = DATA.structures.find((s) => s.id === Number(d.structureId)) || state.structure;
+      }
+      state.userEditedStudioScript = Boolean(d.userEditedStudioScript);
+      syncAllControls();
+      if (d.theme && els.studioThemeSelect) els.studioThemeSelect.value = d.theme;
+      if (d.voiceId && els.studioVoiceSelect) els.studioVoiceSelect.value = d.voiceId;
+      if (d.voiceRate && els.studioVoiceRate) els.studioVoiceRate.value = d.voiceRate;
+      if (d.visualMode && els.studioVisualMode) els.studioVisualMode.value = d.visualMode;
+      if (d.aiImageCount && els.aiImageCountSelect) els.aiImageCountSelect.value = d.aiImageCount;
+      syncUploadPanel();
+      els.studioScriptInput.value = d.scriptText;
+      els.arabicTranslationOutput.value = d.arabicText || "";
+      if (d.hookBadge) els.studioHookBadge.value = d.hookBadge;
+      if (d.ctaText) els.studioCtaText.value = d.ctaText;
+      updateScriptLiveMeta();
+      setAiStatus("💾 Brouillon restauré");
+      window.TikTokStudio.renderFrame(0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function updateScriptLiveMeta() {
+    if (!els.scriptLiveMeta || !els.studioScriptInput) return;
+    const raw = els.studioScriptInput.value || "";
+    const lines = raw.split(/\r?\n+/).map((l) => l.trim()).filter(Boolean);
+    const words = raw.trim().split(/\s+/).filter(Boolean).length;
+    const estSec = Math.round(window.ScriptEngine.estimateSpeechSeconds(lines, state.langue));
+    const badge = estSec >= 90 ? "✅ ≥ 90s (OK TikTok)" : "⚠️ < 90s (ajoutez des phrases)";
+    els.scriptLiveMeta.classList.toggle("is-ok", estSec >= 90);
+    els.scriptLiveMeta.classList.toggle("is-short", estSec > 0 && estSec < 90);
+    els.scriptLiveMeta.textContent = `${lines.length} scène(s) • ${words} mot(s) • durée vocale estimée ~${estSec}s — ${badge}`;
   }
 
   function updateCaptionAndHashtags() {
@@ -320,6 +362,16 @@
     }
     if (els.ttCaptionOutput) {
       els.ttCaptionOutput.value = cap.fullCaption;
+    }
+  }
+
+  let aiGenSeq = 0;
+  let aiAbortController = null;
+  let autoAiDebounceTimer = null;
+
+  function setAiStatus(text) {
+    if (els.aiScriptStatus) {
+      els.aiScriptStatus.textContent = text || "";
     }
   }
 
@@ -337,26 +389,131 @@
 
     els.studioScriptInput.value = generated.text;
     els.arabicTranslationOutput.value = generated.arabicText;
-    els.sharedSpokenScript.value = generated.text;
     els.studioHookBadge.value = generated.hookBadge;
     els.studioCtaText.value = generated.ctaText;
     updateCaptionAndHashtags();
+    updateScriptLiveMeta();
     window.TikTokStudio.clearTtsAudio();
     window.TikTokStudio.renderFrame(0);
+    saveDraft();
     return generated;
   }
 
-  async function generateAiScriptInApp() {
-    if (!els.studioAiGenerateScriptBtn) return;
-    const orig = els.studioAiGenerateScriptBtn.textContent;
-    els.studioAiGenerateScriptBtn.disabled = true;
-    els.studioAiGenerateScriptBtn.textContent = "⏳ Rédaction IA...";
+  function parseHookAndLinesClient(rawText) {
+    let hookBadge = "";
+    const lines = [];
+    for (const rawLine of String(rawText || "").split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed === "---") continue;
+      const mHook = trimmed.match(/^(?:HOOK|BANDEAU|TITLE)\s*:\s*(.+)$/i);
+      if (mHook && !hookBadge) {
+        hookBadge = mHook[1].trim().replace(/^["']|["']$/g, "").slice(0, 60);
+        continue;
+      }
+      const clean = trimmed
+        .replace(/^\s*(?:[-*•]|\d+[.)]|\[[^\]]+\]|(?:Hook|CTA|Myth|Fact|Proof|Conclusion|Step\s*\d+|Sc[eè]ne\s*\d+)\s*:)\s*/i, "")
+        .trim();
+      if (clean && clean.length > 3 && !clean.startsWith("```")) {
+        lines.push(clean);
+      }
+    }
+    return { hookBadge, lines };
+  }
+
+  async function callPollinationsDirect(messages, signal) {
+    const r2 = await fetch("https://text.pollinations.ai/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({
+        messages,
+        model: "openai",
+        private: true
+      })
+    });
+    if (!r2.ok) throw new Error(`Pollinations HTTP ${r2.status}`);
+    return (await r2.text()).trim();
+  }
+
+  async function generateAiHookOnly() {
+    if (!els.generateAiHookBtn) return;
+    const orig = els.generateAiHookBtn.textContent;
+    els.generateAiHookBtn.disabled = true;
+    els.generateAiHookBtn.textContent = "⏳...";
     try {
-      let lines = null;
+      let hookBadge = "";
       try {
         const resp = await fetch(window.getApiUrl("/api/generate_script"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            langue: state.langue,
+            sujet: state.sujet,
+            public_cible: state.publicCible,
+            structure_title: state.structure.title,
+            structure_flow: state.structure.flow,
+            hook_only: true
+          })
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data.ok && data.hookBadge) hookBadge = data.hookBadge;
+        }
+      } catch {}
+
+      if (!hookBadge) {
+        const raw = await callPollinationsDirect([
+          {
+            role: "system",
+            content:
+              "Write ONLY one catchy 3 to 6 word top banner hook (with 1 relevant emoji) for a respectful Da'wah TikTok video in the requested language. Return ONLY the banner text."
+          },
+          {
+            role: "user",
+            content: `Language: ${state.langue}\nTopic: ${state.sujet}\nAudience: ${state.publicCible}\nStructure: ${state.structure.title}`
+          }
+        ]);
+        hookBadge = raw.split(/\r?\n/)[0].replace(/^(?:HOOK|BANDEAU)\s*:\s*/i, "").replace(/^["']|["']$/g, "").trim().slice(0, 60);
+      }
+
+      if (hookBadge) {
+        els.studioHookBadge.value = hookBadge;
+        window.TikTokStudio.renderFrame(0);
+        showToast("✨ Bandeau haut (Hook / Sujet) régénéré par IA !");
+      }
+    } catch (err) {
+      console.warn("AI hook error:", err);
+      showToast("⚠️ Impossible de régénérer le bandeau haut pour le moment.");
+    } finally {
+      els.generateAiHookBtn.disabled = false;
+      els.generateAiHookBtn.textContent = orig;
+    }
+  }
+
+  async function generateAiScriptInApp({ auto = false } = {}) {
+    const seq = ++aiGenSeq;
+    if (aiAbortController) {
+      try { aiAbortController.abort(); } catch {}
+    }
+    aiAbortController = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const signal = aiAbortController ? aiAbortController.signal : undefined;
+
+    const origBtnText = els.studioAiGenerateScriptBtn ? els.studioAiGenerateScriptBtn.textContent : "";
+    if (els.studioAiGenerateScriptBtn && !auto) {
+      els.studioAiGenerateScriptBtn.disabled = true;
+      els.studioAiGenerateScriptBtn.textContent = "⏳ Rédaction IA (≥ 90s)...";
+    }
+    setAiStatus("⏳ Génération IA du texte (≥ 90s) & bandeau haut...");
+
+    try {
+      let lines = null;
+      let hookBadge = "";
+
+      try {
+        const resp = await fetch(window.getApiUrl("/api/generate_script"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal,
           body: JSON.stringify({
             langue: state.langue,
             sujet: state.sujet,
@@ -369,65 +526,125 @@
           const data = await resp.json();
           if (data.ok && Array.isArray(data.lines) && data.lines.length > 0) {
             lines = data.lines;
+            hookBadge = (data.hookBadge || "").trim();
           }
         }
-      } catch {}
+      } catch (e) {
+        if (e && e.name === "AbortError") return;
+      }
 
-      // Repli direct CORS Pollinations (compatible GitHub Pages sans server.py)
+      if (seq !== aiGenSeq) return;
+
+      // Repli direct CORS Pollinations (compatible mode statique sans server.py)
       if (!lines) {
-        const r2 = await fetch("https://text.pollinations.ai/", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            messages: [
-              {
-                role: "system",
-                content:
-                  "You are an expert respectful Da'wah TikTok scriptwriter. Write ONLY the spoken voiceover sentences in the requested language, ONE short sentence per line. No labels, no scene numbers, no emojis."
-              },
-              {
-                role: "user",
-                content: `Language: ${state.langue}\nTopic: ${state.sujet}\nAudience: ${state.publicCible}\nStructure: ${state.structure.title} (${state.structure.flow})\nWrite 5 to 7 short spoken sentences.`
-              }
-            ],
-            model: "openai",
-            private: true
-          })
-        });
-        if (r2.ok) {
-          const raw = await r2.text();
-          const parsed = raw
-            .split(/\r?\n+/)
-            .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)]|\[[^\]]+\])\s*/, "").trim())
-            .filter((l) => l.length > 3)
-            .slice(0, 10);
-          if (parsed.length > 0) lines = parsed;
+        const sysPrompt =
+          "You are an expert respectful Da'wah TikTok scriptwriter. " +
+          "Your script MUST be LONG enough to last AT LEAST 90 to 110 seconds when spoken aloud (22 to 28 spoken sentences, at least 260 to 330 words — or 480+ characters for Chinese/Japanese/Korean). " +
+          "Output EXACTLY:\n" +
+          "HOOK: <short 3 to 6 word catchy top banner hook in the requested language with 1 emoji>\n" +
+          "---\n" +
+          "<22 to 28 spoken sentences, ONE per line, no scene numbers, no labels, no emojis in script lines. End with a warm invitation to follow and send a message.>";
+        const usrPrompt =
+          `Language: ${state.langue}\n` +
+          `Topic (translate/adapt deeply into ${state.langue}): ${state.sujet}\n` +
+          `Audience: ${state.publicCible}\n` +
+          `Structure: ${state.structure.title} (${state.structure.flow})`;
+
+        const raw = await callPollinationsDirect(
+          [{ role: "system", content: sysPrompt }, { role: "user", content: usrPrompt }],
+          signal
+        );
+        if (seq !== aiGenSeq) return;
+
+        const parsed = parseHookAndLinesClient(raw);
+        hookBadge = parsed.hookBadge || hookBadge;
+        lines = parsed.lines;
+
+        if (lines.length > 0 && window.ScriptEngine.estimateSpeechSeconds(lines, state.langue) < 90) {
+          try {
+            const extRaw = await callPollinationsDirect(
+              [
+                { role: "system", content: sysPrompt },
+                { role: "user", content: usrPrompt },
+                { role: "assistant", content: raw },
+                {
+                  role: "user",
+                  content: `Write 10 to 14 MORE detailed spoken sentences in ${state.langue} continuing this exact script so the spoken video lasts at least 95 seconds, ending with a warm follow & DM invitation. Return ONLY the new sentences, one per line.`
+                }
+              ],
+              signal
+            );
+            if (seq !== aiGenSeq) return;
+            const extParsed = parseHookAndLinesClient(extRaw);
+            if (extParsed.lines.length > 0) {
+              lines = [...lines, ...extParsed.lines];
+            }
+          } catch {}
         }
       }
 
+      if (seq !== aiGenSeq) return;
       if (!lines || lines.length === 0) {
         throw new Error("Réponse IA vide");
       }
-      state.userEditedStudioScript = true;
-      els.studioScriptInput.value = lines.join("\n");
-      els.sharedSpokenScript.value = els.studioScriptInput.value;
+
+      const cleanLines = lines.slice(0, 34);
+      state.userEditedStudioScript = false;
+      els.studioScriptInput.value = cleanLines.join("\n");
+      if (hookBadge) {
+        els.studioHookBadge.value = hookBadge;
+      }
+      const packFallback = window.ScriptEngine.generateAutomaticScript({
+        langue: state.langue,
+        sujet: state.sujet,
+        publicCible: state.publicCible,
+        structure: state.structure
+      });
+      if (!hookBadge) {
+        els.studioHookBadge.value = packFallback.hookBadge;
+      }
+      els.studioCtaText.value = packFallback.ctaText;
+      updateCaptionAndHashtags();
+      updateScriptLiveMeta();
+
       window.TikTokStudio.clearTtsAudio();
       window.TikTokStudio.renderFrame(0);
-      await translateCurrentScriptToArabic();
-      showToast(`✨ Script IA unique généré (${lines.length} scènes) !`);
+      const estSec = Math.round(window.ScriptEngine.estimateSpeechSeconds(cleanLines, state.langue));
+      setAiStatus(`✅ Script IA prêt (~${estSec}s • ${cleanLines.length} scènes)`);
+      await translateCurrentScriptToArabic(true);
+      saveDraft();
+      if (!auto) {
+        showToast(`✨ Script IA (~${estSec}s) et bandeau haut générés !`);
+      }
     } catch (err) {
+      if (err && err.name === "AbortError") return;
+      if (seq !== aiGenSeq) return;
       console.warn("AI script fallback:", err);
       state.userEditedStudioScript = false;
-      applyAutoScriptToStudio(true);
-      showToast("⚠️ IA texte occupée — script structuré local généré.");
+      const fb = applyAutoScriptToStudio(true);
+      setAiStatus(`⚠️ Modèle local (~${fb ? fb.estimatedSeconds : 92}s • hors-ligne)`);
+      if (!auto) {
+        showToast("⚠️ IA occupée — texte long structuré (≥ 90s) généré.");
+      }
     } finally {
-      els.studioAiGenerateScriptBtn.disabled = false;
-      els.studioAiGenerateScriptBtn.textContent = orig;
+      if (els.studioAiGenerateScriptBtn && !auto) {
+        els.studioAiGenerateScriptBtn.disabled = false;
+        els.studioAiGenerateScriptBtn.textContent = origBtnText || "✨ Régénérer par IA (≥ 90s)";
+      }
     }
   }
 
-  // Traduit en arabe un texte personnalisé modifié dans "Texte de la vidéo"
-  async function translateCurrentScriptToArabic() {
+  function scheduleAutoAiGeneration(delayMs = 250) {
+    clearTimeout(autoAiDebounceTimer);
+    // Mettre à jour immédiatement les métadonnées locales + aperçu avant la réponse IA
+    applyAutoScriptToStudio(true);
+    autoAiDebounceTimer = setTimeout(() => {
+      generateAiScriptInApp({ auto: true });
+    }, delayMs);
+  }
+
+  // Traduit en arabe par lots rapides le texte de "Texte de la vidéo"
+  async function translateCurrentScriptToArabic(silent = false) {
     const lines = els.studioScriptInput.value
       .split(/\r?\n+/)
       .map((l) => l.trim())
@@ -440,31 +657,61 @@
     els.translateArabicBtn.disabled = true;
     els.translateArabicBtn.textContent = "⏳ Traduction...";
     try {
-      // Appel direct CORS-compatible (client=gtx) avec repli /api/translate local
-      const translatedLines = [];
-      for (const line of lines) {
+      const translateBatch = async (batchLines) => {
+        const joined = batchLines.join("\n");
         try {
-          const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t&q=${encodeURIComponent(line)}`;
+          const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t&q=${encodeURIComponent(joined)}`;
           const r = await fetch(gtxUrl);
           if (!r.ok) throw new Error("gtx fail");
           const payload = await r.json();
-          const joined = (payload[0] || []).map((seg) => seg[0] || "").join("");
-          translatedLines.push(joined);
+          const fullTranslated = (payload[0] || []).map((seg) => seg[0] || "").join("");
+          const splitRes = fullTranslated.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          if (splitRes.length === batchLines.length) {
+            return splitRes;
+          }
+          // Repli ligne par ligne si le découpage diffère
+          if (batchLines.length > 1) {
+            const perLine = [];
+            for (const single of batchLines) {
+              const rS = await fetch(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t&q=${encodeURIComponent(single)}`);
+              const pS = await rS.json();
+              perLine.push((pS[0] || []).map((seg) => seg[0] || "").join(""));
+            }
+            return perLine;
+          }
+          return [fullTranslated];
         } catch {
           const r2 = await fetch(window.getApiUrl("/api/translate"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ lines: [line] })
+            body: JSON.stringify({ lines: batchLines })
           });
           const d2 = await r2.json();
-          translatedLines.push((d2.translated && d2.translated[0]) || line);
+          return d2.translated || batchLines;
         }
+      };
+
+      const translatedLines = [];
+      let currentBatch = [];
+      let currentLen = 0;
+      for (const line of lines) {
+        if (currentBatch.length > 0 && (currentLen + line.length > 750 || currentBatch.length >= 8)) {
+          translatedLines.push(...(await translateBatch(currentBatch)));
+          currentBatch = [];
+          currentLen = 0;
+        }
+        currentBatch.push(line);
+        currentLen += line.length + 1;
       }
+      if (currentBatch.length > 0) {
+        translatedLines.push(...(await translateBatch(currentBatch)));
+      }
+
       els.arabicTranslationOutput.value = translatedLines.join("\n");
-      showToast("Traduction en arabe mise à jour !");
+      if (!silent) showToast("Traduction en arabe mise à jour !");
     } catch (err) {
       console.error(err);
-      showToast("Impossible de traduire automatiquement pour le moment.");
+      if (!silent) showToast("Impossible de traduire automatiquement pour le moment.");
     } finally {
       els.translateArabicBtn.disabled = false;
       els.translateArabicBtn.textContent = "🔄 Traduire en Arabe";
@@ -488,19 +735,42 @@
         ? `<span style="font-size:0.7em;opacity:0.75;">📷 Pexels</span>`
         : item.provider === "wikimedia"
         ? `<span style="font-size:0.7em;opacity:0.75;">🌐 Wiki</span>`
+        : item.provider === "openverse"
+        ? `<span style="font-size:0.7em;opacity:0.75;">🔓 Openverse</span>`
         : item.provider === "upload"
         ? `<span style="font-size:0.7em;opacity:0.75;">📁 Local</span>`
         : `<span style="font-size:0.7em;opacity:0.75;">🌐 IA</span>`;
+      const canRegenSingle = item.provider !== "upload" && !isStockImage(item);
       card.innerHTML = `
-        <img src="${escapeHtml(item.url)}" alt="Scène ${idx + 1}" />
-        <span>${results.length === 1 ? "Globale" : `Scène ${idx + 1}`} ${providerBadge}</span>
+        <img src="${escapeHtml(item.url)}" alt="Image ${idx + 1}" />
+        <span>${results.length === 1 ? "Globale" : `Image ${idx + 1}`} ${providerBadge}</span>
         <div class="ai-thumb-actions">
           <button type="button" class="ai-thumb-btn" data-move-left="${idx}" title="Déplacer à gauche">←</button>
           <button type="button" class="ai-thumb-btn" data-move-right="${idx}" title="Déplacer à droite">→</button>
+          ${canRegenSingle ? `<button type="button" class="ai-thumb-btn" data-regen-img="${idx}" title="Régénérer uniquement cette image">🔄</button>` : ""}
           <button type="button" class="ai-thumb-btn" data-i2v="${idx}" title="Animer cette image en Vidéo IA (I2V)">🎬</button>
-          <button type="button" class="ai-thumb-btn danger" data-remove-img="${idx}" title="Supprimer cette scène">✕</button>
+          <button type="button" class="ai-thumb-btn danger" data-remove-img="${idx}" title="Supprimer cette image">✕</button>
         </div>
       `;
+      const regenBtn = card.querySelector("[data-regen-img]");
+      if (regenBtn) {
+        regenBtn.addEventListener("click", async () => {
+          regenBtn.disabled = true;
+          regenBtn.textContent = "⏳";
+          try {
+            const newItem = await window.TikTokStudio.regenerateSingleAiImage(item.prompt || state.sujet);
+            const arr = [...window.TikTokStudio.getAiImages()];
+            arr[idx] = newItem;
+            window.TikTokStudio.setAiImages(arr);
+            renderAiImagesThumbnails(arr);
+            showToast(`🔄 Image ${idx + 1} régénérée !`);
+          } catch (err) {
+            showToast(`Erreur régénération : ${err.message}`);
+            regenBtn.disabled = false;
+            regenBtn.textContent = "🔄";
+          }
+        });
+      }
       card.querySelector("[data-move-left]").addEventListener("click", () => {
         if (idx <= 0) return;
         const arr = [...window.TikTokStudio.getAiImages()];
@@ -527,9 +797,8 @@
         btn.textContent = "⏳";
         try {
           els.studioVisualMode.value = "ai_video";
-          els.quickVisualMode.value = "ai_video";
           const videoEntry = await window.TikTokStudio.animateImageToVideo(item, state.sujet, (msg) => {
-            if (!els.exportProgressBox.classList.contains("hidden")) {
+            if (els.exportProgressBox && !els.exportProgressBox.classList.contains("hidden")) {
               els.exportStatusText.textContent = msg;
             }
           });
@@ -608,9 +877,10 @@
     { id: "210186", title: "Reflet doré sur eau calme et montagnes", categories: ["monotheism", "justice", "mary"] }
   ];
 
-  let pexelsPageCounter = 0;
-  let lastPexelsBatchIds = [];
-  const seenPexelsIds = new Set();
+  let pexelsAttempt = 0;
+  let wikimediaAttempt = 0;
+  let lastStockBatchIds = [];
+  const seenStockIds = new Set();
 
   function shuffleArray(arr) {
     const copy = [...arr];
@@ -626,8 +896,9 @@
     return {
       id: pid,
       title: title || `Pexels #${pid}`,
+      provider: "pexels",
       thumb_url: `https://images.pexels.com/photos/${pid}/pexels-photo-${pid}.jpeg?auto=compress&cs=tinysrgb&w=400`,
-      preview_url: window.getApiUrl(`/api/pexels/download?id=${pid}&w=720`),
+      preview_url: `https://images.pexels.com/photos/${pid}/pexels-photo-${pid}.jpeg?auto=compress&cs=tinysrgb&w=720`,
       cdn_preview_url: `https://images.pexels.com/photos/${pid}/pexels-photo-${pid}.jpeg?auto=compress&cs=tinysrgb&w=720`,
       download_url: window.getApiUrl(`/api/pexels/download?id=${pid}&w=1080&download=1`),
       cdn_download_url: `https://images.pexels.com/photos/${pid}/pexels-photo-${pid}.jpeg?auto=compress&cs=tinysrgb&w=1080`
@@ -638,32 +909,90 @@
     return !/\b(person|people|human|humans|man|men|woman|women|girl|boy|child|children|baby|crowd|portrait|face|hand|hands|silhouette|animal|animals|bird|birds|dog|cat|horse|camel|eagle|dove|pigeon|seagull|fish|butterfly|insect|wildlife|sheep|cow|lion)\b/i.test(altText || "");
   }
 
-  function getCuratedPexelsFallback(category, excludeIds = []) {
+  function getCuratedPexelsFallback(category, excludeSet = seenStockIds, count = 8) {
     const cat = (category || "monotheism").toLowerCase();
-    const excl = new Set((excludeIds || []).map(String));
-    const unseenCat = shuffleArray(PEXELS_CURATED_FALLBACK.filter((x) => x.categories.includes(cat) && !excl.has(x.id)));
-    const unseenOther = shuffleArray(PEXELS_CURATED_FALLBACK.filter((x) => !x.categories.includes(cat) && !excl.has(x.id)));
-    const seenPool = shuffleArray(PEXELS_CURATED_FALLBACK.filter((x) => excl.has(x.id)));
-    return [...unseenCat, ...unseenOther, ...seenPool].slice(0, 7).map((x) => buildPexelsPhotoObj(x.id, x.title));
+    const lastSet = new Set(lastStockBatchIds);
+    const unseenCat = shuffleArray(PEXELS_CURATED_FALLBACK.filter((x) => x.categories.includes(cat) && !excludeSet.has(x.id)));
+    const unseenOther = shuffleArray(PEXELS_CURATED_FALLBACK.filter((x) => !x.categories.includes(cat) && !excludeSet.has(x.id)));
+    const notInLast = shuffleArray(PEXELS_CURATED_FALLBACK.filter((x) => excludeSet.has(x.id) && !lastSet.has(x.id)));
+    const remaining = shuffleArray(PEXELS_CURATED_FALLBACK.filter((x) => lastSet.has(x.id)));
+    return [...unseenCat, ...unseenOther, ...notInLast, ...remaining]
+      .slice(0, count)
+      .map((x) => buildPexelsPhotoObj(x.id, x.title));
   }
 
+  const CATEGORY_VISUAL_QUERIES = {
+    quran: [
+      "mosque architecture golden light",
+      "arabic calligraphy illuminated manuscript",
+      "historic mosque interior arches",
+      "ancient leather book lantern",
+      "islamic geometric tilework dome",
+      "library antique manuscript sunlight",
+      "ottoman mosque courtyard marble",
+      "crescent moon twilight sky"
+    ],
+    jesus: [
+      "jerusalem old city stone courtyard",
+      "olive trees sunrise golden hills",
+      "historic stone arches sunlight",
+      "desert mountains starry night",
+      "ancient olive grove dawn mist",
+      "mediterranean limestone courtyard",
+      "quiet stone sanctuary light",
+      "ancient parchment scroll candle"
+    ],
+    mary: [
+      "white lilies morning light garden",
+      "stained glass sunlight stone arch",
+      "misty hills cypress trees dawn",
+      "lantern historic courtyard twilight",
+      "white blossom tranquil garden",
+      "serene stone fountain courtyard",
+      "golden sunrise peaceful valley",
+      "soft light historic archway"
+    ],
+    monotheism: [
+      "milky way desert night sky",
+      "mountain sunrise golden clouds",
+      "calm ocean horizon sunset",
+      "mosque courtyard sunbeams arches",
+      "sahara sand dunes twilight",
+      "starry sky desert canyon",
+      "alpine lake sunrise reflection",
+      "dramatic light rays clouds"
+    ],
+    justice: [
+      "symmetrical marble arches sunlight",
+      "calm mountain lake reflection",
+      "sunlit garden stone doorway",
+      "glowing lantern stone terrace",
+      "historic courtyard fountain light",
+      "golden hour forest sunbeams",
+      "tranquil river valley dawn",
+      "islamic arch shadow geometry"
+    ],
+    converts: [
+      "open antique book brass lantern",
+      "misty cypress path morning light",
+      "historic wooden library window",
+      "desert oasis sunset palm trees",
+      "candlelight open ancient book",
+      "sunrise mountain trail mist",
+      "quiet arched reading hall",
+      "lantern warm light twilight"
+    ]
+  };
+
   function buildPexelsQueryForCategory(cat) {
-    const map = {
-      quran: "mosque calligraphy ancient book golden light",
-      jesus: "jerusalem ancient courtyard olive trees dawn",
-      mary: "white lilies tranquil garden stone arches",
-      monotheism: "desert night sky milky way mountain sunrise",
-      justice: "golden light marble arches calm mountain lake",
-      converts: "vintage open book lantern library sunrise"
-    };
-    return map[cat] || map.monotheism;
+    const bank = CATEGORY_VISUAL_QUERIES[cat] || CATEGORY_VISUAL_QUERIES.monotheism;
+    return bank[0];
   }
 
   async function refreshPexelsQueryFromSubject() {
     if (!els.pexelsQueryInput) return;
-    pexelsPageCounter = 0;
-    seenPexelsIds.clear();
-    lastPexelsBatchIds = [];
+    pexelsAttempt = 0;
+    wikimediaAttempt = 0;
     const cat = window.ScriptEngine.detectTopicCategory(state.sujet);
     let q = buildPexelsQueryForCategory(cat);
     try {
@@ -685,23 +1014,88 @@
     }
   }
 
+  // ===== Banque de photos libres (Pexels + Wikimedia Commons sans répétition) =====
+  const STOCK_PROVIDERS = ["pexels", "wikimedia", "openverse"];
+  const isStockImage = (x) => Boolean(x && STOCK_PROVIDERS.includes(x.provider));
+  const STOCK_TITLE_BLACKLIST = /\b(logo|map|flag|coat of arms|diagram|icon|stamp|poster|coin|banknote|screenshot|statue|painting|sculpture|drawing|illustration)\b/i;
+  const WIKIMEDIA_SORT_MODES = ["relevance", "create_timestamp_desc", "last_edit_desc", "incoming_links_desc", "just_match"];
+
+  function stripHtml(s) {
+    return String(s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  }
+
+  function uniqueQueries(list) {
+    const seen = new Set();
+    return list
+      .map((q) => (q || "").trim())
+      .filter((q) => q && !seen.has(q.toLowerCase()) && seen.add(q.toLowerCase()));
+  }
+
+  function stockQueryVariants(query, category, attemptSeed = 0) {
+    const words = (query || "").split(/\s+/).filter(Boolean);
+    const catBank = CATEGORY_VISUAL_QUERIES[category] || CATEGORY_VISUAL_QUERIES.monotheism;
+    const rotatedCatBank = catBank.map((_, i) => catBank[(i + attemptSeed) % catBank.length]);
+    return uniqueQueries([
+      query,
+      words.slice(0, 3).join(" "),
+      words.slice(0, 2).join(" "),
+      ...rotatedCatBank
+    ]);
+  }
+
+  function normalizeStockPhoto(rawPhoto, sourceLabel) {
+    const id = String(rawPhoto.id || "");
+    let provider = rawPhoto.provider || sourceLabel || "pexels";
+    if (id.startsWith("wm-")) provider = "wikimedia";
+    else if (id.startsWith("ov-")) provider = "openverse";
+    else if (provider !== "wikimedia" && provider !== "openverse") provider = "pexels";
+    if (provider === "pexels") {
+      return { ...buildPexelsPhotoObj(id, rawPhoto.title), ...rawPhoto, provider };
+    }
+    return { ...rawPhoto, provider };
+  }
+
+  function toProxyImageUrl(remoteUrl) {
+    if (!state.serverAvailable || !remoteUrl || !/^https:\/\//i.test(remoteUrl)) return null;
+    return window.getApiUrl(`/api/image_proxy?url=${encodeURIComponent(remoteUrl)}`);
+  }
+
   function loadExternalImageElement(photo) {
-    const provider = photo.provider || (String(photo.id || "").startsWith("wm-") ? "wikimedia" : "pexels");
-    const cdnUrl = provider === "wikimedia"
-      ? (photo.preview_url || photo.thumb_url)
-      : (photo.cdn_preview_url || `https://images.pexels.com/photos/${photo.id}/pexels-photo-${photo.id}.jpeg?auto=compress&cs=tinysrgb&w=720`);
+    const id = String(photo.id || "");
+    const provider = photo.provider || (id.startsWith("wm-") ? "wikimedia" : "pexels");
+    const directCandidates = [];
+    if (provider === "pexels") {
+      directCandidates.push(
+        photo.cdn_preview_url || `https://images.pexels.com/photos/${id}/pexels-photo-${id}.jpeg?auto=compress&cs=tinysrgb&w=720`
+      );
+      if (photo.preview_url) directCandidates.push(photo.preview_url);
+    } else {
+      directCandidates.push(photo.preview_url, photo.thumb_url, photo.download_url);
+    }
+
+    const candidates = [];
+    for (const u of directCandidates.filter(Boolean)) {
+      candidates.push(u);
+      const proxied = toProxyImageUrl(u);
+      if (proxied) candidates.push(proxied);
+    }
+    const urls = [...new Set(candidates)];
+
     const trySrc = (url) =>
       new Promise((resolve, reject) => {
         const img = new Image();
         img.crossOrigin = "anonymous";
-        const timer = setTimeout(() => reject(new Error("Timeout chargement image")), 25000);
+        const timer = setTimeout(() => reject(new Error("Timeout chargement image")), 22000);
         img.onload = () => {
           clearTimeout(timer);
+          if (img.naturalWidth < 100 || img.naturalHeight < 100) {
+            return reject(new Error("Image invalide"));
+          }
           resolve({
             img,
             url,
-            prompt: photo.title || `Photo #${photo.id}`,
-            seed: Number(photo.id) || 0,
+            prompt: photo.title || `Photo #${id}`,
+            seed: Number(id.replace(/\D/g, "")) || 0,
             provider
           });
         };
@@ -712,12 +1106,11 @@
         img.src = url;
       });
 
-    return trySrc(cdnUrl).catch(() => {
-      if (photo.preview_url && photo.preview_url !== cdnUrl) {
-        return trySrc(photo.preview_url);
-      }
-      throw new Error("Impossible de charger la photo");
-    });
+    return urls
+      .reduce((p, url) => p.catch(() => trySrc(url)), Promise.reject(new Error("start")))
+      .catch(() => {
+        throw new Error("Impossible de charger la photo (source indisponible ou bloquée)");
+      });
   }
 
   function loadPexelsImageElement(photo) {
@@ -725,39 +1118,50 @@
   }
 
   async function downloadPexelsPhotoToDisk(photo, btnEl) {
-    const isWiki = photo.provider === "wikimedia" || String(photo.id || "").startsWith("wm-");
-    const cdnUrl = isWiki
-      ? (photo.download_url || photo.preview_url)
-      : (photo.cdn_download_url || `https://images.pexels.com/photos/${photo.id}/pexels-photo-${photo.id}.jpeg?auto=compress&cs=tinysrgb&w=1080`);
-    const localUrl = isWiki
-      ? (photo.preview_url || photo.download_url)
-      : (photo.download_url || `/api/pexels/download?id=${photo.id}&w=1080&download=1`);
+    const id = String(photo.id || "");
+    const provider = photo.provider || "pexels";
+    const rawUrls =
+      provider === "pexels"
+        ? [
+            photo.cdn_download_url || `https://images.pexels.com/photos/${id}/pexels-photo-${id}.jpeg?auto=compress&cs=tinysrgb&w=1080`,
+            photo.download_url
+          ]
+        : [photo.download_url, photo.preview_url, photo.thumb_url];
+    const urls = [];
+    for (const u of rawUrls.filter(Boolean)) {
+      urls.push(u);
+      const proxied = toProxyImageUrl(u);
+      if (proxied) urls.push(proxied);
+    }
     const origText = btnEl ? btnEl.textContent : "";
     if (btnEl) {
       btnEl.disabled = true;
       btnEl.textContent = "⏳...";
     }
     try {
-      let resp = null;
-      try {
-        resp = await fetch(cdnUrl);
-        if (!resp.ok) throw new Error("CDN fail");
-      } catch {
-        resp = await fetch(localUrl);
+      let blob = null;
+      for (const u of [...new Set(urls)]) {
+        try {
+          const resp = await fetch(u);
+          if (resp.ok) {
+            blob = await resp.blob();
+            break;
+          }
+        } catch {}
       }
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const blob = await resp.blob();
-      const objUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = objUrl;
-      a.download = `pexels-${photo.id}.jpg`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
-      showToast(`⬇ Image Pexels #${photo.id} téléchargée !`);
+      if (!blob) {
+        if (photo.page_url) {
+          window.open(photo.page_url, "_blank", "noopener,noreferrer");
+          showToast("Téléchargement direct bloqué : page de la photo ouverte dans un nouvel onglet.");
+          return;
+        }
+        throw new Error("source indisponible");
+      }
+      const ext = /png/.test(blob.type) ? "png" : /webp/.test(blob.type) ? "webp" : "jpg";
+      triggerBlobDownload(blob, `${provider}-${id.replace(/[^a-z0-9-]/gi, "")}.${ext}`);
+      showToast(`⬇ Image #${id} téléchargée !${provider !== "pexels" ? " Vérifiez sa licence (infos au survol du titre)." : ""}`);
     } catch (err) {
-      showToast(`Erreur téléchargement Pexels : ${err.message}`);
+      showToast(`Erreur téléchargement : ${err.message}`);
     } finally {
       if (btnEl) {
         btnEl.disabled = false;
@@ -766,35 +1170,47 @@
     }
   }
 
-  function renderPexelsPhotos(photos, sourceLabel = "pexels") {
+  function renderPexelsPhotos(photos, sourceLabel) {
     if (!els.pexelsResultsStrip) return;
     els.pexelsResultsStrip.innerHTML = "";
+    const emptyHtml = `<p class="muted small-note" style="margin:0;">Aucune photo trouvée (sans humains/animaux). Essayez d'autres mots-clés en anglais ou cliquez sur « 🌐 Wikimedia ».</p>`;
     if (!photos || photos.length === 0) {
-      els.pexelsResultsStrip.innerHTML = `<p class="muted small-note" style="margin:0;">Aucune photo trouvée (sans humains/animaux).</p>`;
+      els.pexelsResultsStrip.innerHTML = emptyHtml;
       return;
     }
     photos.forEach((rawPhoto) => {
-      const isWiki = sourceLabel === "wikimedia" || String(rawPhoto.id || "").startsWith("wm-");
-      const photo = isWiki
-        ? { ...rawPhoto, provider: "wikimedia" }
-        : {
-            ...buildPexelsPhotoObj(rawPhoto.id, rawPhoto.title),
-            ...rawPhoto,
-            provider: "pexels"
-          };
-      const thumbSrc = isWiki
-        ? (photo.thumb_url || photo.preview_url)
+      const photo = normalizeStockPhoto(rawPhoto, sourceLabel);
+      const icon = photo.provider === "wikimedia" ? "🌐" : "📷";
+      const thumbSrc = /^https?:/i.test(photo.thumb_url || "")
+        ? photo.thumb_url
         : `https://images.pexels.com/photos/${photo.id}/pexels-photo-${photo.id}.jpeg?auto=compress&cs=tinysrgb&w=400`;
+      const tip = [photo.title, photo.credit].filter(Boolean).join(" — ");
       const card = document.createElement("div");
       card.className = "pexels-card";
       card.innerHTML = `
-        <img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(photo.title)}" loading="lazy" />
-        <div class="pexels-card-title" title="${escapeHtml(photo.title)}">${isWiki ? "🌐 " : ""}${escapeHtml(photo.title)}</div>
+        <img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(photo.title)}" loading="lazy" crossorigin="anonymous" />
+        <div class="pexels-card-title" title="${escapeHtml(tip)}">${icon} ${escapeHtml(photo.title)}</div>
         <div class="pexels-card-actions">
           <button type="button" class="btn btn-secondary" data-dl-pexels="${escapeHtml(photo.id)}" title="Télécharger cette image sur votre ordinateur">⬇ Télécharger</button>
           <button type="button" class="btn btn-primary" data-use-pexels="${escapeHtml(photo.id)}" title="Utiliser cette image dans la vidéo">🎬 Utiliser</button>
         </div>
       `;
+      const imgEl = card.querySelector("img");
+      let triedProxy = false;
+      imgEl.addEventListener("error", () => {
+        if (!triedProxy) {
+          const proxied = toProxyImageUrl(thumbSrc);
+          if (proxied) {
+            triedProxy = true;
+            imgEl.src = proxied;
+            return;
+          }
+        }
+        card.remove();
+        if (!els.pexelsResultsStrip.querySelector(".pexels-card")) {
+          els.pexelsResultsStrip.innerHTML = emptyHtml;
+        }
+      });
       const dlBtn = card.querySelector("[data-dl-pexels]");
       dlBtn.addEventListener("click", () => downloadPexelsPhotoToDisk(photo, dlBtn));
 
@@ -802,11 +1218,10 @@
         try {
           if (els.studioVisualMode.value !== "pexels") {
             els.studioVisualMode.value = "pexels";
-            els.quickVisualMode.value = "pexels";
             syncUploadPanel();
           }
           const loaded = await loadExternalImageElement(photo);
-          const existing = window.TikTokStudio.getAiImages().filter((x) => x && (x.provider === "pexels" || x.provider === "wikimedia"));
+          const existing = window.TikTokStudio.getAiImages().filter(isStockImage);
           const next = existing.some((x) => x.url === loaded.url) ? existing : [...existing, loaded];
           window.TikTokStudio.setAiImages(next);
           renderAiImagesThumbnails(next);
@@ -819,55 +1234,171 @@
     });
   }
 
+  // --- Sources de photos ---
+  async function fetchPexelsApiPhotos(query, apiKey, page) {
+    const url = `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&orientation=portrait&per_page=30&page=${page}`;
+    let data = null;
+    try {
+      const resp = await fetch(url, { headers: { Authorization: apiKey } });
+      if (resp.status === 401 || resp.status === 403) throw new Error("Clé API Pexels refusée (vérifiez la clé)");
+      if (resp.status === 429) throw new Error("Limite Pexels atteinte (réessayez plus tard)");
+      if (!resp.ok) throw new Error(`Pexels HTTP ${resp.status}`);
+      data = await resp.json();
+    } catch (err) {
+      if (/Clé API|Limite Pexels/.test(err.message)) throw err;
+      const r2 = await fetch(window.getApiUrl("/api/pexels/search"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query, category: "monotheism", api_key: apiKey, page, exclude_ids: [...seenStockIds] })
+      });
+      if (!r2.ok) throw err;
+      const d2 = await r2.json();
+      if (d2.source !== "pexels-api") throw err;
+      return (d2.photos || []).map((p) => ({ ...p, provider: "pexels" }));
+    }
+    return (data.photos || [])
+      .filter((p) => isPexelsAltSafeClient(p.alt || ""))
+      .map((p) => {
+        const pid = String(p.id);
+        const src = p.src || {};
+        return {
+          id: pid,
+          title: (p.alt || `Pexels #${pid}`).slice(0, 60),
+          provider: "pexels",
+          thumb_url: src.medium || src.small,
+          preview_url: src.portrait || src.large,
+          cdn_preview_url: src.portrait || src.large,
+          download_url: src.large2x || src.original,
+          cdn_download_url: src.large2x || src.original,
+          page_url: p.url,
+          credit: p.photographer ? `Photo : ${p.photographer} (Pexels)` : "Pexels"
+        };
+      });
+  }
+
+  async function fetchWikimediaPhotos(query, page = 1, limit = 15, sortMode = "relevance") {
+    const offset = (Math.max(1, page) - 1) * 20;
+    const sortParam = WIKIMEDIA_SORT_MODES.includes(sortMode) ? sortMode : "relevance";
+    const url =
+      "https://commons.wikimedia.org/w/api.php?origin=*&action=query&generator=search&gsrnamespace=6" +
+      `&gsrsearch=${encodeURIComponent(query + " filetype:bitmap")}&gsrsort=${encodeURIComponent(sortParam)}&gsrlimit=25&gsroffset=${offset}` +
+      "&prop=imageinfo&iiprop=url|mime|size|extmetadata&iiurlwidth=1080&format=json";
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`Wikimedia HTTP ${resp.status}`);
+      const data = await resp.json();
+      const pages = (data.query && data.query.pages) || {};
+      return Object.entries(pages)
+        .sort((a, b) => (a[1].index || 0) - (b[1].index || 0))
+        .map(([pid, p]) => {
+          const info = (p.imageinfo && p.imageinfo[0]) || {};
+          if (!["image/jpeg", "image/png", "image/webp"].includes((info.mime || "").toLowerCase())) return null;
+          if ((info.width || 0) < 700 || (info.height || 0) < 500) return null;
+          const meta = info.extmetadata || {};
+          const title = (p.title || "").replace(/^File:/, "").replace(/\.[a-z0-9]{2,5}$/i, "");
+          const desc = stripHtml(meta.ImageDescription && meta.ImageDescription.value).slice(0, 200);
+          const text = `${title} ${desc}`;
+          if (!isPexelsAltSafeClient(text) || STOCK_TITLE_BLACKLIST.test(text)) return null;
+          const preview = info.thumburl || info.url;
+          if (!preview) return null;
+          const thumb = preview.includes("/thumb/") ? preview.replace(/\/\d+px-/, "/480px-") : preview;
+          const artist = stripHtml(meta.Artist && meta.Artist.value).slice(0, 50);
+          const lic = stripHtml(meta.LicenseShortName && meta.LicenseShortName.value);
+          return {
+            id: `wm-${pid}`,
+            title: title.slice(0, 60),
+            provider: "wikimedia",
+            thumb_url: thumb,
+            preview_url: preview,
+            download_url: preview,
+            page_url: info.descriptionurl || info.url,
+            credit: ["Wikimedia Commons", artist, lic].filter(Boolean).join(" • ")
+          };
+        })
+        .filter(Boolean)
+        .slice(0, limit);
+    } catch (directErr) {
+      if (!state.serverAvailable) throw directErr;
+      const r2 = await fetch(window.getApiUrl("/api/wikimedia/search"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query, limit, page, sort: sortParam, exclude_ids: [...seenStockIds] })
+      });
+      if (!r2.ok) throw directErr;
+      const d2 = await r2.json();
+      return d2.photos || [];
+    }
+  }
+
+  // Recherche multi-tri & multi-requêtes sur Wikimedia en excluant les IDs déjà affichés
+  async function searchDiverseWikimedia(query, category, attemptNum, desiredCount = 9) {
+    const variants = stockQueryVariants(query, category, attemptNum);
+    const sortOrder = WIKIMEDIA_SORT_MODES[attemptNum % WIKIMEDIA_SORT_MODES.length];
+    const altSort = WIKIMEDIA_SORT_MODES[(attemptNum + 2) % WIKIMEDIA_SORT_MODES.length];
+    const pageNum = Math.floor(attemptNum / WIKIMEDIA_SORT_MODES.length) % 3 + 1;
+
+    const collected = [];
+    const lastSet = new Set(lastStockBatchIds);
+
+    for (let i = 0; i < variants.length; i++) {
+      const q = variants[i];
+      const sortToUse = i % 2 === 0 ? sortOrder : altSort;
+      const tryPages = pageNum > 1 ? [pageNum, 1] : [1, 2];
+      for (const pg of tryPages) {
+        try {
+          const batch = await fetchWikimediaPhotos(q, pg, 18, sortToUse);
+          for (const p of batch) {
+            if (!seenStockIds.has(p.id) && !lastSet.has(p.id) && !collected.some((c) => c.id === p.id)) {
+              collected.push(p);
+            }
+          }
+          if (collected.length >= desiredCount) {
+            return shuffleArray(collected).slice(0, desiredCount);
+          }
+        } catch {}
+      }
+    }
+
+    // Si tout a été vu après de très nombreuses régénérations, réinitialiser l'historique des IDs vus sauf le dernier lot
+    if (collected.length < 3 && seenStockIds.size > 40) {
+      seenStockIds.clear();
+      lastStockBatchIds.forEach((id) => seenStockIds.add(id));
+      for (const q of variants.slice(0, 4)) {
+        try {
+          const batch = await fetchWikimediaPhotos(q, 1, 15, altSort);
+          for (const p of batch) {
+            if (!lastSet.has(p.id) && !collected.some((c) => c.id === p.id)) {
+              collected.push(p);
+            }
+          }
+          if (collected.length >= desiredCount) break;
+        } catch {}
+      }
+    }
+
+    return shuffleArray(collected).slice(0, desiredCount);
+  }
+
   async function searchWikimediaNow() {
     if (!els.pexelsQueryInput || !els.pexelsResultsStrip) return [];
-    const query = els.pexelsQueryInput.value.trim() || buildPexelsQueryForCategory(window.ScriptEngine.detectTopicCategory(state.sujet));
+    const category = window.ScriptEngine.detectTopicCategory(state.sujet);
+    const query = els.pexelsQueryInput.value.trim() || buildPexelsQueryForCategory(category);
     if (els.wikimediaSearchBtn) {
       els.wikimediaSearchBtn.disabled = true;
       els.wikimediaSearchBtn.textContent = "⏳...";
     }
     try {
-      let photos = null;
-      try {
-        const resp = await fetch(window.getApiUrl("/api/wikimedia/search"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query, limit: 8 })
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data && Array.isArray(data.photos)) photos = data.photos;
-        }
-      } catch {}
-
-      if (!photos) {
-        const apiUrl = `https://commons.wikimedia.org/w/api.php?origin=*&action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query + " filetype:bitmap")}&gsrlimit=12&prop=imageinfo&iiprop=url|mime&iiurlwidth=720&format=json`;
-        const r2 = await fetch(apiUrl);
-        if (r2.ok) {
-          const d2 = await r2.json();
-          const pages = (d2.query && d2.query.pages) || {};
-          photos = Object.entries(pages)
-            .map(([pid, p]) => {
-              const info = (p.imageinfo && p.imageinfo[0]) || {};
-              const title = (p.title || "").replace("File:", "");
-              if (!isPexelsAltSafeClient(title) || !info.thumburl) return null;
-              return {
-                id: `wm-${pid}`,
-                title: title.replace(/\.[a-z0-9]{2,5}$/i, "").slice(0, 60),
-                thumb_url: info.thumburl,
-                preview_url: info.thumburl,
-                download_url: info.url || info.thumburl,
-                provider: "wikimedia"
-              };
-            })
-            .filter(Boolean)
-            .slice(0, 8);
-        }
-      }
-
-      renderPexelsPhotos(photos || [], "wikimedia");
-      showToast(photos && photos.length > 0 ? `🌐 ${photos.length} photo(s) Wikimedia Commons trouvée(s) !` : "Aucune photo Wikimedia trouvée pour ces mots-clés.");
-      return photos || [];
+      wikimediaAttempt += 1;
+      const photos = await searchDiverseWikimedia(query, category, wikimediaAttempt, 10);
+      lastStockBatchIds = photos.map((p) => String(p.id));
+      lastStockBatchIds.forEach((id) => seenStockIds.add(id));
+      renderPexelsPhotos(photos, "wikimedia");
+      showToast(
+        photos.length > 0
+          ? `🌐 ${photos.length} nouvelle(s) photo(s) Wikimedia Commons !`
+          : "Aucune photo Wikimedia trouvée (ou service injoignable) — essayez d'autres mots-clés en anglais."
+      );
+      return photos;
     } catch (err) {
       showToast(`Erreur Wikimedia : ${err.message}`);
       return [];
@@ -881,8 +1412,8 @@
 
   async function searchPexelsNow(silent = false) {
     if (!els.pexelsQueryInput || !els.pexelsResultsStrip) return [];
-    const query = els.pexelsQueryInput.value.trim() || buildPexelsQueryForCategory(window.ScriptEngine.detectTopicCategory(state.sujet));
     const category = window.ScriptEngine.detectTopicCategory(state.sujet);
+    const query = els.pexelsQueryInput.value.trim() || buildPexelsQueryForCategory(category);
     const apiKey = els.pexelsApiKeyInput ? els.pexelsApiKeyInput.value.trim() : "";
     if (els.pexelsExternalLink) {
       els.pexelsExternalLink.href = `https://www.pexels.com/search/${encodeURIComponent(query)}/`;
@@ -892,83 +1423,92 @@
       els.pexelsSearchBtn.textContent = "⏳ Recherche...";
     }
     try {
-      pexelsPageCounter += 1;
-      // Si presque toute la sélection locale a déjà été vue, réinitialiser en gardant le lot précédent exclu
-      if (!apiKey && seenPexelsIds.size >= PEXELS_CURATED_FALLBACK.length - 4) {
-        seenPexelsIds.clear();
-        lastPexelsBatchIds.forEach((id) => seenPexelsIds.add(id));
-      }
-      const excludeList = [...seenPexelsIds];
+      pexelsAttempt += 1;
+      const lastSet = new Set(lastStockBatchIds);
+      let photos = [];
+      let source = "mixed";
 
-      let photos = null;
-      let source = "pexels-curated";
-
-      // 1. Essayer le backend local /api/pexels/search
-      try {
-        const resp = await fetch(window.getApiUrl("/api/pexels/search"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            query,
-            category,
-            api_key: apiKey,
-            page: pexelsPageCounter,
-            exclude_ids: excludeList
-          })
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data && Array.isArray(data.photos) && data.photos.length > 0) {
-            photos = data.photos;
-            source = data.source || "pexels-curated";
+      // 1. Vraie recherche Pexels si une clé API gratuite est fournie
+      if (apiKey) {
+        const variants = stockQueryVariants(query, category, pexelsAttempt);
+        const targetPage = ((pexelsAttempt - 1) % 6) + 1;
+        for (const q of variants.slice(0, 4)) {
+          try {
+            const found = await fetchPexelsApiPhotos(q, apiKey, targetPage);
+            const fresh = found.filter((p) => !seenStockIds.has(String(p.id)) && !lastSet.has(String(p.id)));
+            const pick = fresh.length >= 3 ? fresh : found.filter((p) => !lastSet.has(String(p.id)));
+            if (pick.length > 0) {
+              photos = shuffleArray(pick).slice(0, 10);
+              source = "pexels-api";
+              break;
+            }
+          } catch (err) {
+            showToast(`⚠️ ${err.message} — banque libre utilisée à la place.`);
+            break;
           }
         }
-      } catch {}
-
-      // 2. Repli direct client si le serveur local n'a pas été redémarré
-      if (!photos && apiKey) {
-        try {
-          const apiResp = await fetch(
-            `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&orientation=portrait&per_page=15&page=${pexelsPageCounter}`,
-            { headers: { Authorization: apiKey } }
-          );
-          if (apiResp.ok) {
-            const apiData = await apiResp.json();
-            const filtered = (apiData.photos || [])
-              .filter((p) => isPexelsAltSafeClient(p.alt || ""))
-              .map((p) => buildPexelsPhotoObj(p.id, (p.alt || "").slice(0, 60)));
-            const fresh = filtered.filter((ph) => !seenPexelsIds.has(ph.id));
-            const picked = fresh.length >= 3 ? fresh : filtered;
-            if (picked.length > 0) {
-              photos = shuffleArray(picked).slice(0, 8);
-              source = "pexels-api";
-            }
-          }
-        } catch {}
       }
 
-      if (!photos) {
-        photos = getCuratedPexelsFallback(category, excludeList);
+      // 2. Sans clé (ou en complément) : Wikimedia Commons multi-tris + photos Pexels non vues
+      if (photos.length === 0) {
+        let wmPhotos = [];
+        try {
+          wmPhotos = await searchDiverseWikimedia(query, category, pexelsAttempt, 7);
+        } catch {}
+        const pexelsUnseen = getCuratedPexelsFallback(category, seenStockIds, wmPhotos.length > 0 ? 3 : 8)
+          .filter((p) => !lastSet.has(String(p.id)));
+        photos = shuffleArray([...wmPhotos, ...pexelsUnseen]).slice(0, 10);
+        source = wmPhotos.length > 0 ? "free" : "pexels-curated";
+      }
+
+      // 3. Dernier secours si tout est vide
+      if (photos.length === 0) {
+        photos = getCuratedPexelsFallback(category, new Set(lastStockBatchIds), 8);
         source = "pexels-curated";
       }
 
-      lastPexelsBatchIds = photos.map((p) => String(p.id));
-      lastPexelsBatchIds.forEach((id) => seenPexelsIds.add(id));
+      photos = photos.map((p) => normalizeStockPhoto(p));
+      lastStockBatchIds = photos.map((p) => String(p.id));
+      lastStockBatchIds.forEach((id) => seenStockIds.add(id));
 
       renderPexelsPhotos(photos);
       if (!silent) {
-        const msg = source === "pexels-api"
-          ? `📷 ${photos.length} nouvelles photo(s) Pexels (page ${pexelsPageCounter}) via votre clé API !`
-          : `📷 ${photos.length} nouvelles photo(s) Pexels liées au sujet prêtes à télécharger ou utiliser !`;
+        const msg =
+          source === "pexels-api"
+            ? `📷 ${photos.length} nouvelle(s) photo(s) Pexels (lot #${pexelsAttempt}) !`
+            : source === "free"
+            ? `🌐 ${photos.length} nouvelle(s) photo(s) Wikimedia & Pexels (lot #${pexelsAttempt}) !`
+            : `📷 ${photos.length} photo(s) Pexels sélectionnée(s) !`;
         showToast(msg);
       }
       return photos;
     } finally {
       if (els.pexelsSearchBtn) {
         els.pexelsSearchBtn.disabled = false;
-        els.pexelsSearchBtn.textContent = "🔍 Chercher Pexels";
+        els.pexelsSearchBtn.textContent = "🔍 Chercher Pexels / Libres";
       }
     }
+  }
+
+  // Cherche des photos puis charge réellement celles qui s'affichent (par petits lots pour éviter les limites 429 Wikimedia)
+  async function loadStockImagesForScenes() {
+    const photos = await searchPexelsNow(true);
+    const cfg = window.TikTokStudio.getConfig();
+    const target = Math.max(1, Math.min(cfg.scenes.length, 10));
+    const loaded = [];
+    for (let i = 0; i < photos.length && loaded.length < target; i += 3) {
+      const batch = photos.slice(i, i + 3);
+      const settled = await Promise.allSettled(batch.map((p) => loadExternalImageElement(p)));
+      for (const r of settled) {
+        if (r.status === "fulfilled" && loaded.length < target) {
+          loaded.push(r.value);
+        }
+      }
+      if (loaded.length < target && i + 3 < photos.length) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    return loaded;
   }
 
   async function importPexelsUrlOrId() {
@@ -977,15 +1517,14 @@
     const m = raw.match(/(\d{4,12})\/?(?:\?.*)?$/);
     const pid = m ? m[1] : null;
     if (!pid) return showToast("Lien ou ID Pexels invalide (ex: https://www.pexels.com/photo/...-29837922/).");
-    const photo = buildPexelsPhotoObj(pid, `Pexels #${pid}`);
+    const photo = { ...buildPexelsPhotoObj(pid, `Pexels #${pid}`), provider: "pexels", page_url: `https://www.pexels.com/photo/${pid}/` };
     try {
       const loaded = await loadPexelsImageElement(photo);
       if (els.studioVisualMode.value !== "pexels") {
         els.studioVisualMode.value = "pexels";
-        els.quickVisualMode.value = "pexels";
         syncUploadPanel();
       }
-      const existing = window.TikTokStudio.getAiImages().filter((x) => x && x.provider === "pexels");
+      const existing = window.TikTokStudio.getAiImages().filter(isStockImage);
       const next = [...existing, loaded];
       window.TikTokStudio.setAiImages(next);
       renderAiImagesThumbnails(next);
@@ -993,7 +1532,7 @@
       els.pexelsUrlInput.value = "";
       showToast(`📷 Photo Pexels #${pid} chargée (prête pour la vidéo et le téléchargement) !`);
     } catch (err) {
-      showToast(err.message);
+      showToast(`Photo Pexels #${pid} introuvable : ${err.message}`);
     }
   }
 
@@ -1003,10 +1542,13 @@
     const isUpload = mode === "upload";
     const isAiVideo = mode === "ai_video";
     const isPexels = mode === "pexels";
+    const isAiMulti = mode === "ai_multi";
     if (els.uploadDropZone) {
       els.uploadDropZone.classList.toggle("hidden", !isUpload);
     }
-    // Adapter le titre du panneau visuel
+    if (els.aiImageCountSelect) {
+      els.aiImageCountSelect.classList.toggle("hidden", !isAiMulti);
+    }
     const title = document.querySelector(".ai-images-title");
     if (title) {
       if (isUpload) {
@@ -1014,66 +1556,67 @@
       } else if (isAiVideo) {
         title.textContent = "🎬 Vidéo générée complètement par l'IA (sans humains, animaux, oiseaux ni musique) :";
       } else if (isPexels) {
-        title.textContent = "📷 Images Pexels liées au sujet (téléchargement direct & vidéo • sans humains/animaux) :";
+        title.textContent = "📷 Images Pexels & Wikimedia liées au sujet (sans humains ni animaux) :";
       } else if (mode === "ai_single") {
         title.textContent = "🖼️ 1 seule image IA globale (sans humains, animaux ni oiseaux) :";
       } else {
         title.textContent = "🖼️ Plusieurs images IA (1 par scène • sans humains, animaux ni oiseaux) :";
       }
     }
-    // Adapter le label du bouton
     if (els.generateAiImagesBtn) {
       if (isUpload) {
         els.generateAiImagesBtn.textContent = "📁 Recharger les images";
       } else if (isAiVideo) {
         els.generateAiImagesBtn.textContent = "🎬 Générer la vidéo IA maintenant";
       } else if (isPexels) {
-        els.generateAiImagesBtn.textContent = "📷 Charger images Pexels (sujet)";
+        els.generateAiImagesBtn.textContent = "📷 Charger de nouvelles photos (Pexels / Wiki)";
       } else if (mode === "ai_single") {
         els.generateAiImagesBtn.textContent = "🎨 Générer l'image IA maintenant";
       } else {
         els.generateAiImagesBtn.textContent = "🎨 Générer les images IA maintenant";
       }
     }
-    // Effacer les médias existants si on bascule de mode
     window.TikTokStudio.setAiImages([]);
     window.TikTokStudio.clearAiVideo();
     if (isUpload) {
       els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">Sélectionnez ou glissez 1 ou plusieurs images (sans humains, animaux ni oiseaux) dans la zone ci-dessus.</p>`;
     } else if (isAiVideo) {
-      els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">Cliquez sur « Générer la vidéo IA » ou lancez la génération MP4 automatique pour créer une vidéo complète par IA (sans humains, animaux, oiseaux ni musique).</p>`;
+      els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">Cliquez sur « Générer la vidéo IA » pour créer une vidéo complète par IA (sans humains, animaux, oiseaux ni musique).</p>`;
     } else if (isPexels) {
-      els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">Cliquez sur « Charger images Pexels » ou sélectionnez « 🎬 Utiliser » sur une photo Pexels ci-dessous.</p>`;
+      els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">Cliquez sur « Charger de nouvelles photos » ou sélectionnez « 🎬 Utiliser » ci-dessous.</p>`;
     } else {
-      els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">Cliquez sur « Générer » ou lancez la génération MP4 automatique (sans humains, animaux ni oiseaux).</p>`;
+      els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">Cliquez sur « Générer » pour créer vos visuels IA (sans humains, animaux ni oiseaux).</p>`;
     }
   }
 
   async function generateImagesNow(silent = false) {
     const modeRaw = els.studioVisualMode.value;
 
-    // Mode Pexels : charger les photos Pexels liées au sujet
+    // Mode photos libres (Pexels / Wikimedia) liées au sujet
     if (modeRaw === "pexels") {
-      const existingPexels = window.TikTokStudio.getAiImages().filter((x) => x && x.provider === "pexels");
-      if (existingPexels.length > 0 && silent) {
-        return existingPexels;
+      const existingStock = window.TikTokStudio.getAiImages().filter(isStockImage);
+      // En mode silencieux (pendant l'export), conserver les photos déjà choisies par l'utilisateur;
+      // En clic manuel ("Charger de nouvelles photos"), TOUJOURS régénérer un lot différent !
+      if (existingStock.length > 0 && silent) {
+        return existingStock;
       }
       els.generateAiImagesBtn.disabled = true;
-      els.generateAiImagesBtn.textContent = "⏳ Chargement Pexels...";
-      const photos = await searchPexelsNow(true);
-      const cfg = window.TikTokStudio.getConfig();
-      const targetCount = Math.min(photos.length, Math.max(1, cfg.scenes.length));
-      const loaded = [];
-      for (let i = 0; i < targetCount; i++) {
-        try {
-          loaded.push(await loadPexelsImageElement(photos[i]));
-        } catch {}
+      els.generateAiImagesBtn.textContent = "⏳ Chargement de nouvelles photos...";
+      let loaded = [];
+      try {
+        loaded = await loadStockImagesForScenes();
+      } catch (err) {
+        console.warn("Stock photos:", err);
       }
       window.TikTokStudio.setAiImages(loaded);
       renderAiImagesThumbnails(loaded);
       els.generateAiImagesBtn.disabled = false;
-      els.generateAiImagesBtn.textContent = "📷 Charger images Pexels (sujet)";
-      if (!silent) showToast(`📷 ${loaded.length} image(s) Pexels chargée(s) pour la vidéo !`);
+      els.generateAiImagesBtn.textContent = "📷 Charger de nouvelles photos (Pexels / Wiki)";
+      if (loaded.length === 0) {
+        showToast("⚠️ Aucune photo n'a pu être chargée. Essayez « 🌐 Wikimedia », une clé Pexels gratuite, ou le mode « 📁 depuis mon ordinateur ».");
+      } else if (!silent) {
+        showToast(`📷 ${loaded.length} nouvelle(s) image(s) chargée(s) pour la vidéo !`);
+      }
       return loaded;
     }
 
@@ -1110,10 +1653,7 @@
           state.sujet,
           (msg) => {
             els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">🎬 ${escapeHtml(msg)}</p>`;
-            if (!els.autoProgressBox.classList.contains("hidden")) {
-              els.autoStatusText.textContent = `Étape 2/4 : ${msg}`;
-            }
-            if (!els.exportProgressBox.classList.contains("hidden")) {
+            if (els.exportProgressBox && !els.exportProgressBox.classList.contains("hidden")) {
               els.exportStatusText.textContent = msg;
             }
           }
@@ -1137,10 +1677,7 @@
           },
           (statusMsg) => {
             els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">⚠️ Repli scènes IA animées • ${escapeHtml(statusMsg)}</p>`;
-            if (!els.autoProgressBox.classList.contains("hidden")) {
-              els.autoStatusText.textContent = `Étape 2/4 (repli scènes IA) : ${statusMsg}`;
-            }
-            if (!els.exportProgressBox.classList.contains("hidden")) {
+            if (els.exportProgressBox && !els.exportProgressBox.classList.contains("hidden")) {
               els.exportStatusText.textContent = `Repli scènes IA : ${statusMsg}`;
             }
           }
@@ -1152,280 +1689,73 @@
       }
     }
 
-    // Mode 1 seule image IA ou Plusieurs images IA
+    // Mode 1 seule image IA ou Plusieurs images IA (plafonnées intelligemment)
     const mode = modeRaw === "ai_single" ? "single" : "multi";
-    const expectedCount = mode === "single" ? 1 : cfg.scenes.length;
+    const rawCountVal = els.aiImageCountSelect ? els.aiImageCountSelect.value : "6";
+    const maxImages = mode === "single" ? 1 : (rawCountVal === "all" ? cfg.scenes.length : Math.max(1, parseInt(rawCountVal, 10) || 6));
+    const expectedCount = mode === "single" ? 1 : Math.min(cfg.scenes.length, maxImages);
 
     els.generateAiImagesBtn.disabled = true;
     els.generateAiImagesBtn.textContent = "⏳ Génération IA...";
-    els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">🎨 Génération de ${expectedCount} image(s) IA sans humains, animaux ni oiseaux…</p>`;
+    els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">🎨 Génération de ${expectedCount} image(s) IA (réparties sur ${cfg.scenes.length} scènes • sans humains, animaux ni oiseaux)…</p>`;
 
-    const collected = [];
-    const results = await window.TikTokStudio.generateAiImagesForScenes(
+    let results = await window.TikTokStudio.generateAiImagesForScenes(
       cfg.scenes,
       state.sujet,
       mode,
-      (idx, total, item) => {
-        if (item) collected[idx] = item;
+      (idx, total, item, allItems) => {
         els.generateAiImagesBtn.textContent = `⏳ Image ${idx + 1}/${total}...`;
+        // Affichage progressif des vignettes déjà prêtes
+        const readyList = (allItems || []).filter(Boolean);
+        if (readyList.length > 0) {
+          window.TikTokStudio.setAiImages(readyList);
+          renderAiImagesThumbnails(readyList);
+        }
       },
       (statusMsg) => {
-        els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">${escapeHtml(statusMsg)}</p>`;
-        if (!els.autoProgressBox.classList.contains("hidden")) {
-          els.autoStatusText.textContent = `Étape 2/4 : ${statusMsg}`;
+        if (!window.TikTokStudio.getAiImages().length) {
+          els.aiImagesStrip.innerHTML = `<p class="muted small-note" style="margin:0;">${escapeHtml(statusMsg)}</p>`;
         }
-        if (!els.exportProgressBox.classList.contains("hidden")) {
+        if (els.exportProgressBox && !els.exportProgressBox.classList.contains("hidden")) {
           els.exportStatusText.textContent = statusMsg;
         }
-      }
+      },
+      maxImages
     );
 
-    renderAiImagesThumbnails(results);
+    // Si aucun service d'image IA ne répond, repli automatique sur des photos libres liées au sujet
+    if (!results.some(Boolean)) {
+      showToast("⚠️ Génération d'images IA indisponible — repli sur des photos libres (Wikimedia / Pexels).");
+      try {
+        const stock = await loadStockImagesForScenes();
+        if (stock.length > 0) {
+          results = mode === "single" ? stock.slice(0, 1) : stock;
+          window.TikTokStudio.setAiImages(results);
+        }
+      } catch (err) {
+        console.warn("Repli photos libres échoué:", err);
+      }
+    }
+    const cleanResults = results.filter(Boolean);
+    window.TikTokStudio.setAiImages(cleanResults);
+    renderAiImagesThumbnails(cleanResults);
     els.generateAiImagesBtn.disabled = false;
     els.generateAiImagesBtn.textContent = mode === "single" ? "🎨 Régénérer l'image IA" : "🎨 Régénérer les images IA";
     if (!silent) {
-      const fluxCount = results.filter((r) => r && r.provider === "flux-schnell").length;
-      const total = results.filter(Boolean).length;
+      const fluxCount = cleanResults.filter((r) => r && r.provider === "flux-schnell").length;
+      const total = cleanResults.length;
       const label = fluxCount > 0 ? `⚡ ${fluxCount} FLUX.1 + ${total - fluxCount} Pollinations` : `🌐 ${total} Pollinations`;
       showToast(`${total} image(s) IA prête(s) sans compte (sans humains/animaux) — ${label}`);
     }
-    return results;
+    return cleanResults;
   }
 
-  function updatePromptView() {
-    const finalPrompt = buildPrompt();
-    els.generatedPrompt.value = finalPrompt;
-    els.langueBadge.textContent = state.langue;
-
-    const chars = finalPrompt.length;
-    const words = finalPrompt.trim().split(/\s+/).filter(Boolean).length;
-    els.promptStats.textContent = `${chars} caractères • ${words} mots`;
-
-    els.activeSummaryPills.innerHTML = `
-      <span class="summary-pill"><strong>V1 Langue :</strong> ${escapeHtml(state.langue)}</span>
-      <span class="summary-pill"><strong>V3 Public :</strong> ${escapeHtml(state.publicCible)}</span>
-      <span class="summary-pill"><strong>V4 Structure :</strong> ${escapeHtml(state.structure.title)}</span>
-    `;
-
+  function updateLanguageContext() {
     if (state.langueObj) {
       window.TikTokStudio.setLanguageBcp47(state.langueObj.bcp47);
     }
-    applyAutoScriptToStudio(false);
-  }
-
-  function renderAiWriters() {
-    els.aiWritersContainer.innerHTML = "";
-    DATA.aiScriptWriters.forEach((ai) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "btn btn-sm btn-secondary";
-      btn.title = ai.description;
-      btn.innerHTML = `<span style="color:${ai.color}">●</span> ${escapeHtml(ai.name)}`;
-      btn.addEventListener("click", async () => {
-        const prompt = els.generatedPrompt.value;
-        await copyToClipboard(prompt, `Prompt copié ! Ouverture de ${ai.name}...`);
-        const url = ai.buildUrl(prompt);
-        window.open(url, "_blank", "noopener,noreferrer");
-      });
-      els.aiWritersContainer.appendChild(btn);
-    });
-  }
-
-  function renderBestPlatform() {
-    const p = DATA.bestPlatform;
-    els.bestPlatformContainer.innerHTML = `
-      <div>
-        <div class="best-hero-header">
-          <div>
-            <span class="best-hero-badge">${escapeHtml(p.badge)}</span>
-            <div class="best-hero-title-row" style="margin-top:8px;">
-              <h3>${escapeHtml(p.name)}</h3>
-              <span class="mp4-tag">Format : MP4 1080p</span>
-            </div>
-            <p class="best-hero-desc">${escapeHtml(p.whyBest)}</p>
-          </div>
-          <span class="tier-badge" style="font-size:0.82rem; padding:5px 12px;">${escapeHtml(p.tier)}</span>
-        </div>
-      </div>
-
-      <div class="best-hero-action">
-        <div>
-          <span style="font-weight:700; color:#00f2ea;">Prêt en 1 clic :</span>
-          <span style="font-size:0.86rem; color:var(--text-muted); margin-left:6px;">Le texte généré est copié automatiquement avant d'ouvrir CapCut.</span>
-        </div>
-        <button type="button" class="btn btn-primary best-hero-btn" id="openCapcutHeroBtn">
-          🚀 Copier le Script &amp; Ouvrir CapCut (Script to Video) ↗
-        </button>
-      </div>
-    `;
-
-    document.getElementById("openCapcutHeroBtn").addEventListener("click", async () => {
-      const spoken = els.sharedSpokenScript.value.trim() || els.studioScriptInput.value.trim();
-      const textToCopy = spoken || els.generatedPrompt.value;
-      await copyToClipboard(textToCopy, "Texte copié ! Collez-le dans CapCut ('Script to Video') puis exportez en MP4.");
-      window.open(p.url, "_blank", "noopener,noreferrer");
-    });
-  }
-
-  function setAutoStepState(activeStep) {
-    const cards = els.autoStepsTracker.querySelectorAll(".auto-step");
-    cards.forEach((card) => {
-      const stepNum = Number(card.dataset.step);
-      card.classList.remove("is-active", "is-done");
-      if (stepNum < activeStep) card.classList.add("is-done");
-      else if (stepNum === activeStep) card.classList.add("is-active");
-    });
-  }
-
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-  // PIPELINE AUTOMATIQUE EN 4 ÉTAPES : Script + Arabe -> Voix + Images IA -> Encodage MP4 -> Téléchargement
-  async function runAutomatic4StepMp4Pipeline() {
-    if (els.runAutoMp4Btn.disabled) return;
-    els.runAutoMp4Btn.disabled = true;
-    els.quickAutoMp4Btn.disabled = true;
-    els.studioExportBtn.disabled = true;
-    els.autoResultBox.classList.add("hidden");
-    els.autoProgressBox.classList.remove("hidden");
-    els.autoProgressFill.style.width = "5%";
-
-    document.getElementById("step3").scrollIntoView({ behavior: "smooth", block: "start" });
-
-    try {
-      // ÉTAPE 1 : Script + Traduction Arabe
-      setAutoStepState(1);
-      els.autoStatusText.textContent = "Étape 1/4 : Préparation du script et de sa traduction arabe...";
-      els.autoProgressFill.style.width = "12%";
-      if (!state.userEditedStudioScript || !els.studioScriptInput.value.trim()) {
-        applyAutoScriptToStudio(true);
-      } else if (!els.arabicTranslationOutput.value.trim()) {
-        await translateCurrentScriptToArabic();
-      }
-      const cfg = window.TikTokStudio.getConfig();
-      await sleep(150);
-
-      // ÉTAPE 2 : Génération du Son (Voix lisant le texte) + Images IA gratuites
-      setAutoStepState(2);
-      els.autoProgressFill.style.width = "24%";
-
-      if (!state.hasUploadedAudio) {
-        const selectedVoice = els.studioVoiceSelect.value;
-        const rate = els.quickVoiceRate.value;
-        els.autoStatusText.textContent = `Étape 2/4 : Génération de la voix (${selectedVoice}) qui lit le texte...`;
-        try {
-          await window.TikTokStudio.synthesizeVoiceover(cfg.scenes, selectedVoice, rate);
-        } catch (voiceErr) {
-          console.warn("TTS warning:", voiceErr);
-          showToast("Voix serveur indisponible : assurez-vous d'avoir lancé server.py.");
-        }
-      }
-
-      const visualMode = els.studioVisualMode.value;
-      const alreadyHasAiVideo = visualMode === "ai_video" && Boolean(window.TikTokStudio.getAiVideo());
-      if (alreadyHasAiVideo) {
-        els.autoStatusText.textContent = "Étape 2/4 : Vidéo IA déjà prête, assemblage avec la voix...";
-        els.autoProgressFill.style.width = "40%";
-      } else {
-        if (visualMode === "ai_video") {
-          els.autoStatusText.textContent = "Étape 2/4 : Génération vidéo complète par l'IA liée au sujet (sans humains, animaux, oiseaux ni musique)...";
-        } else if (visualMode === "ai_single") {
-          els.autoStatusText.textContent = "Étape 2/4 : Génération d'1 image IA globale (sans humains, animaux ni oiseaux)...";
-        } else if (visualMode === "pexels") {
-          els.autoStatusText.textContent = "Étape 2/4 : Chargement des images Pexels liées au sujet (sans humains, animaux ni oiseaux)...";
-        } else if (visualMode === "upload") {
-          els.autoStatusText.textContent = "Étape 2/4 : Chargement des images locales...";
-        } else {
-          els.autoStatusText.textContent = "Étape 2/4 : Génération de plusieurs images IA (sans humains, animaux ni oiseaux)...";
-        }
-        els.autoProgressFill.style.width = "40%";
-        await generateImagesNow(true);
-      }
-
-      // ÉTAPE 3 : Encodage MP4 H.264 + AAC synchronisé
-      setAutoStepState(3);
-      const result = await window.TikTokStudio.exportMp4((pct, elapsed, total) => {
-        const mappedPct = 42 + Math.round(pct * 0.54);
-        els.autoProgressFill.style.width = `${mappedPct}%`;
-        els.autoStatusText.textContent = `Étape 3/4 : Encodage MP4 9:16 avec son & images (${pct}% • ${elapsed.toFixed(1)}s / ${total.toFixed(1)}s)...`;
-      });
-
-      // ÉTAPE 4 : Téléchargement automatique du fichier .mp4
-      setAutoStepState(4);
-      els.autoProgressFill.style.width = "100%";
-      els.autoStatusText.textContent = "Étape 4/4 : Téléchargement automatique du fichier .mp4 !";
-
-      if (state.lastGeneratedMp4Url) {
-        URL.revokeObjectURL(state.lastGeneratedMp4Url);
-      }
-      const mp4Url = URL.createObjectURL(result.blob);
-      state.lastGeneratedMp4Url = mp4Url;
-
-      const safeLang = state.langue.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-      const filename = `tiktok-dawah-${safeLang}-${Date.now()}.mp4`;
-
-      const dl = document.createElement("a");
-      dl.href = mp4Url;
-      dl.download = filename;
-      dl.click();
-
-      els.autoResultVideo.src = mp4Url;
-      els.autoResultDownloadLink.href = mp4Url;
-      els.autoResultDownloadLink.download = filename;
-      els.autoResultTitle.textContent = `Vidéo MP4 (${state.langue}) avec son prête — ${cfg.scenes.length} scènes`;
-      els.autoResultMeta.textContent = `${filename} • ${(result.blob.size / (1024 * 1024)).toFixed(2)} Mo • ${result.method}`;
-      els.autoResultBox.classList.remove("hidden");
-
-      setAutoStepState(5);
-      els.autoStatusText.textContent = "✅ Terminé ! Votre vidéo MP4 (avec voix et images IA) a été téléchargée.";
-      showToast("🎉 Vidéo MP4 avec son téléchargée automatiquement !");
-    } catch (err) {
-      console.error(err);
-      els.autoStatusText.textContent = `Erreur : ${err.message}`;
-      showToast("Erreur lors de la génération MP4.");
-    } finally {
-      els.runAutoMp4Btn.disabled = false;
-      els.quickAutoMp4Btn.disabled = false;
-      els.studioExportBtn.disabled = false;
-    }
-  }
-
-  function renderHistory() {
-    els.historyCount.textContent = state.history.length;
-    els.historyList.innerHTML = "";
-    if (state.history.length === 0) {
-      els.historyList.innerHTML = `<p class="muted">Aucune combinaison sauvegardée pour l'instant.</p>`;
-      return;
-    }
-
-    state.history.forEach((item, index) => {
-      const div = document.createElement("div");
-      div.className = "history-item";
-      div.innerHTML = `
-        <div class="history-item-title">${escapeHtml(item.langue)} — ${escapeHtml(item.structureTitle)}</div>
-        <div class="history-item-sub" dir="auto">${escapeHtml(item.sujet)}</div>
-        <div class="history-item-sub">Public : ${escapeHtml(item.publicCible)}</div>
-        <div class="row-actions" style="margin-top:4px;">
-          <button type="button" class="btn btn-xs btn-secondary" data-load-idx="${index}">Charger</button>
-          <button type="button" class="btn btn-xs btn-ghost" data-del-idx="${index}">Supprimer</button>
-        </div>
-      `;
-      div.querySelector("[data-load-idx]").addEventListener("click", () => {
-        state.langue = item.langue;
-        state.langueObj = DATA.langues.find((l) => l.name === item.langue) || null;
-        state.publicCible = item.publicCible;
-        state.sujet = item.sujet;
-        state.structure = DATA.structures.find((s) => s.id === item.structureId) || DATA.structures[0];
-        state.userEditedStudioScript = false;
-        syncAllControls();
-        showToast("Combinaison chargée !");
-      });
-      div.querySelector("[data-del-idx]").addEventListener("click", () => {
-        state.history.splice(index, 1);
-        localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(state.history));
-        renderHistory();
-      });
-      els.historyList.appendChild(div);
-    });
+    updateCaptionAndHashtags();
+    updateScriptLiveMeta();
   }
 
   function syncAllControls() {
@@ -1441,44 +1771,22 @@
     populatePublics();
     populateSujets(els.sujetSearch.value);
     populateStructures(els.structureSearch.value);
-    updatePromptView();
-  }
-
-  function switchTab(tabId) {
-    document.querySelectorAll(".tab-btn").forEach((btn) => {
-      const isTarget = btn.dataset.tab === tabId;
-      btn.classList.toggle("active", isTarget);
-      btn.setAttribute("aria-selected", String(isTarget));
-    });
-    document.querySelectorAll(".tab-panel").forEach((panel) => {
-      panel.classList.toggle("active", panel.id === tabId);
-    });
-    if (tabId === "studioTab") {
-      window.TikTokStudio.renderFrame(0);
-    }
+    updateLanguageContext();
   }
 
   function bindEvents() {
-    // Synchroniser les sélecteurs rapides <-> Studio
-    els.quickVoiceSelect.addEventListener("change", () => {
-      els.studioVoiceSelect.value = els.quickVoiceSelect.value;
-      window.TikTokStudio.clearTtsAudio();
-    });
-    els.studioVoiceSelect.addEventListener("change", () => {
-      els.quickVoiceSelect.value = els.studioVoiceSelect.value;
-      window.TikTokStudio.clearTtsAudio();
-    });
+    if (els.studioVoiceSelect) {
+      els.studioVoiceSelect.addEventListener("change", () => {
+        window.TikTokStudio.clearTtsAudio();
+      });
+    }
 
-    els.quickVisualMode.addEventListener("change", () => {
-      els.studioVisualMode.value = els.quickVisualMode.value;
-      syncUploadPanel();
-      window.TikTokStudio.renderFrame(0);
-    });
-    els.studioVisualMode.addEventListener("change", () => {
-      els.quickVisualMode.value = els.studioVisualMode.value;
-      syncUploadPanel();
-      window.TikTokStudio.renderFrame(0);
-    });
+    if (els.studioVisualMode) {
+      els.studioVisualMode.addEventListener("change", () => {
+        syncUploadPanel();
+        window.TikTokStudio.renderFrame(0);
+      });
+    }
 
     // Chargement automatique dès que l'utilisateur sélectionne des fichiers
     if (els.uploadImagesInput) {
@@ -1503,22 +1811,29 @@
         els.uploadDropZone.classList.remove("drag-over");
         const dt = e.dataTransfer;
         if (dt && dt.files && dt.files.length > 0) {
-          // Injecter les fichiers droppés dans l'input file
-          const dT = new DataTransfer();
-          Array.from(dt.files).forEach((f) => {
-            if (f.type.startsWith("image/")) dT.items.add(f);
-          });
-          els.uploadImagesInput.files = dT.files;
+          const imageFiles = Array.from(dt.files).filter((f) => f.type.startsWith("image/"));
+          try {
+            const dT = new DataTransfer();
+            imageFiles.forEach((f) => dT.items.add(f));
+            els.uploadImagesInput.files = dT.files;
+          } catch {}
           if (els.studioVisualMode.value !== "upload") {
             els.studioVisualMode.value = "upload";
-            els.quickVisualMode.value = "upload";
             syncUploadPanel();
           }
-          await generateImagesNow(false);
+          if (els.uploadImagesInput.files && els.uploadImagesInput.files.length > 0) {
+            await generateImagesNow(false);
+          } else if (imageFiles.length > 0) {
+            const results = (await loadUploadedImages(imageFiles)).filter(Boolean);
+            window.TikTokStudio.setAiImages(results);
+            renderAiImagesThumbnails(results);
+            showToast(`📁 ${results.length} image(s) chargée(s) !`);
+          }
         }
       });
     }
 
+    // V1 : Langue -> régénération IA automatique (texte ≥ 90s + bandeau haut)
     els.langueSelect.addEventListener("change", () => {
       state.langue = els.langueSelect.value;
       state.langueObj = DATA.langues.find((l) => l.name === state.langue) || null;
@@ -1528,7 +1843,8 @@
       }
       populateVoicesForLanguage();
       state.userEditedStudioScript = false;
-      updatePromptView();
+      updateLanguageContext();
+      scheduleAutoAiGeneration(250);
     });
 
     els.applyCustomLangueBtn.addEventListener("click", () => {
@@ -1544,13 +1860,17 @@
       els.customLangueInput.value = "";
       populateVoicesForLanguage();
       state.userEditedStudioScript = false;
-      updatePromptView();
+      updateLanguageContext();
+      scheduleAutoAiGeneration(200);
       showToast(`Langue définie : ${val}`);
     });
 
+    // V3 : Public cible -> régénération IA automatique
     els.publicSelect.addEventListener("change", () => {
       state.publicCible = els.publicSelect.value;
-      updatePromptView();
+      state.userEditedStudioScript = false;
+      updateLanguageContext();
+      scheduleAutoAiGeneration(250);
     });
 
     els.applyCustomPublicBtn.addEventListener("click", () => {
@@ -1560,14 +1880,22 @@
       els.autoLinkPublic.checked = false;
       populatePublics();
       els.customPublicInput.value = "";
-      updatePromptView();
+      state.userEditedStudioScript = false;
+      updateLanguageContext();
+      scheduleAutoAiGeneration(200);
       showToast("Public personnalisé appliqué !");
     });
 
+    // V2 : Sujet -> régénération IA automatique + rafraîchissement banque Pexels/Wikimedia
     els.sujetSearch.addEventListener("input", () => {
+      const prevSujet = state.sujet;
       populateSujets(els.sujetSearch.value);
-      state.userEditedStudioScript = false;
-      updatePromptView();
+      if (state.sujet !== prevSujet) {
+        state.userEditedStudioScript = false;
+        updateLanguageContext();
+        scheduleAutoAiGeneration(650);
+        refreshPexelsQueryFromSubject().then(() => searchPexelsNow(true)).catch(() => {});
+      }
     });
 
     els.sujetSelect.addEventListener("change", () => {
@@ -1577,8 +1905,9 @@
         window.TikTokStudio.setAiImages([]);
         window.TikTokStudio.clearAiVideo();
       }
-      updatePromptView();
-      refreshPexelsQueryFromSubject().then(() => searchPexelsNow(true));
+      updateLanguageContext();
+      scheduleAutoAiGeneration(250);
+      refreshPexelsQueryFromSubject().then(() => searchPexelsNow(true)).catch(() => {});
     });
 
     els.applyCustomSujetBtn.addEventListener("click", () => {
@@ -1594,14 +1923,21 @@
         window.TikTokStudio.setAiImages([]);
         window.TikTokStudio.clearAiVideo();
       }
-      updatePromptView();
-      refreshPexelsQueryFromSubject().then(() => searchPexelsNow(true));
+      updateLanguageContext();
+      scheduleAutoAiGeneration(200);
+      refreshPexelsQueryFromSubject().then(() => searchPexelsNow(true)).catch(() => {});
       showToast("Sujet personnalisé appliqué !");
     });
 
+    // V4 : Structure -> régénération IA automatique
     els.structureSearch.addEventListener("input", () => {
+      const prevId = state.structure.id;
       populateStructures(els.structureSearch.value);
-      updatePromptView();
+      if (state.structure.id !== prevId) {
+        state.userEditedStudioScript = false;
+        updateLanguageContext();
+        scheduleAutoAiGeneration(650);
+      }
     });
 
     els.structureSelect.addEventListener("change", () => {
@@ -1609,123 +1945,25 @@
       state.structure = DATA.structures.find((s) => s.id === id) || DATA.structures[0];
       renderStructureFlow();
       state.userEditedStudioScript = false;
-      updatePromptView();
+      updateLanguageContext();
+      scheduleAutoAiGeneration(250);
     });
 
-    // Modèle éditable
-    els.toggleTemplateBtn.addEventListener("click", () => {
-      els.templateEditorBox.classList.toggle("hidden");
-      els.templateTextarea.value = state.template;
-    });
-
-    els.templateTextarea.addEventListener("input", () => {
-      state.template = els.templateTextarea.value;
-      localStorage.setItem(STORAGE_TEMPLATE_KEY, state.template);
-      updatePromptView();
-    });
-
-    els.resetTemplateBtn.addEventListener("click", () => {
-      state.template = DATA.defaultPromptTemplate;
-      localStorage.removeItem(STORAGE_TEMPLATE_KEY);
-      els.templateTextarea.value = state.template;
-      updatePromptView();
-      showToast("Modèle réinitialisé !");
-    });
-
-    els.copyPromptBtn.addEventListener("click", () => {
-      copyToClipboard(els.generatedPrompt.value, "Prompt complet copié !");
-    });
-
-    els.downloadPromptBtn.addEventListener("click", () => {
-      const blob = new Blob([els.generatedPrompt.value], { type: "text/plain;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `prompt-tiktok-${state.langue.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.txt`;
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast("Fichier .txt téléchargé !");
-    });
-
-    els.randomComboBtn.addEventListener("click", () => {
-      const randLang = DATA.langues[Math.floor(Math.random() * DATA.langues.length)];
-      const randSujet = DATA.sujets[Math.floor(Math.random() * DATA.sujets.length)];
-      const randStruct = DATA.structures[Math.floor(Math.random() * DATA.structures.length)];
-
-      state.langue = randLang.name;
-      state.langueObj = randLang;
-      state.publicCible = els.autoLinkPublic.checked
-        ? randLang.defaultPublic
-        : DATA.publics[Math.floor(Math.random() * DATA.publics.length)];
-      state.sujet = randSujet;
-      state.structure = randStruct;
-      state.userEditedStudioScript = false;
-
-      els.sujetSearch.value = "";
-      els.structureSearch.value = "";
-      syncAllControls();
-      refreshPexelsQueryFromSubject().then(() => searchPexelsNow(true));
-      showToast(`Combinaison aléatoire : ${randLang.name} • Structure #${randStruct.id}`);
-    });
-
-    els.runAutoMp4Btn.addEventListener("click", runAutomatic4StepMp4Pipeline);
-    els.quickAutoMp4Btn.addEventListener("click", runAutomatic4StepMp4Pipeline);
-
-    els.autoOpenCapcutBtn.addEventListener("click", async () => {
-      const textToCopy = els.studioScriptInput.value.trim() || els.generatedPrompt.value;
-      await copyToClipboard(textToCopy, "Script copié ! Ouverture de CapCut...");
-      window.open(DATA.bestPlatform.url, "_blank", "noopener,noreferrer");
-    });
-
-    // Historique
-    els.saveComboBtn.addEventListener("click", () => {
-      state.history.unshift({
-        langue: state.langue,
-        publicCible: state.publicCible,
-        sujet: state.sujet,
-        structureId: state.structure.id,
-        structureTitle: state.structure.title,
-        savedAt: new Date().toISOString()
+    if (els.resetDraftBtn) {
+      els.resetDraftBtn.addEventListener("click", () => {
+        localStorage.removeItem(STORAGE_DRAFT_KEY);
+        state.userEditedStudioScript = false;
+        scheduleAutoAiGeneration(50);
+        showToast("🗑️ Brouillon réinitialisé — régénération IA en cours...");
       });
-      state.history = state.history.slice(0, 20);
-      localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(state.history));
-      renderHistory();
-      showToast("Combinaison sauvegardée dans l'historique !");
-    });
+    }
 
-    els.toggleHistoryBtn.addEventListener("click", () => els.historyDrawer.classList.toggle("hidden"));
-    els.closeHistoryBtn.addEventListener("click", () => els.historyDrawer.classList.add("hidden"));
-    els.clearHistoryBtn.addEventListener("click", () => {
-      state.history = [];
-      localStorage.removeItem(STORAGE_HISTORY_KEY);
-      renderHistory();
-      showToast("Historique vidé.");
-    });
-
-    document.querySelectorAll(".tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
-    });
-
-    els.loadSampleBtn.addEventListener("click", () => {
-      applyAutoScriptToStudio(true);
-      showToast("Script généré automatiquement depuis les 4 variables !");
-    });
-
-    els.copySpokenBtn.addEventListener("click", () => {
-      const val = els.sharedSpokenScript.value.trim();
-      if (!val) return showToast("Aucun texte disponible.");
-      copyToClipboard(val, "Texte parlé copié !");
-    });
-
-    // Studio manuel & traduction arabe
-    els.studioAutoGenerateScriptBtn.addEventListener("click", () => {
-      state.userEditedStudioScript = false;
-      applyAutoScriptToStudio(true);
-      showToast("Script et traduction arabe régénérés !");
-    });
-
+    // Boutons IA (Script ≥ 90s + Bandeau Hook)
     if (els.studioAiGenerateScriptBtn) {
-      els.studioAiGenerateScriptBtn.addEventListener("click", generateAiScriptInApp);
+      els.studioAiGenerateScriptBtn.addEventListener("click", () => generateAiScriptInApp({ auto: false }));
+    }
+    if (els.generateAiHookBtn) {
+      els.generateAiHookBtn.addEventListener("click", generateAiHookOnly);
     }
 
     if (els.copyCaptionBtn) {
@@ -1736,24 +1974,29 @@
       });
     }
 
-    els.translateArabicBtn.addEventListener("click", translateCurrentScriptToArabic);
+    els.translateArabicBtn.addEventListener("click", () => translateCurrentScriptToArabic(false));
 
     let translateTimer = null;
     els.studioScriptInput.addEventListener("input", () => {
       state.userEditedStudioScript = true;
-      els.sharedSpokenScript.value = els.studioScriptInput.value;
+      updateScriptLiveMeta();
+      saveDraft();
       window.TikTokStudio.clearTtsAudio();
       window.TikTokStudio.renderFrame(0);
       clearTimeout(translateTimer);
-      translateTimer = setTimeout(translateCurrentScriptToArabic, 900);
+      translateTimer = setTimeout(() => {
+        translateCurrentScriptToArabic(true).then(saveDraft).catch(() => {});
+      }, 900);
     });
 
     els.studioSplitBtn.addEventListener("click", () => {
       state.userEditedStudioScript = true;
       els.studioScriptInput.value = window.TikTokStudio.splitIntoShortScenes(els.studioScriptInput.value);
+      updateScriptLiveMeta();
+      saveDraft();
       window.TikTokStudio.clearTtsAudio();
       window.TikTokStudio.renderFrame(0);
-      translateCurrentScriptToArabic();
+      translateCurrentScriptToArabic(false);
       showToast("Script découpé en scènes courtes !");
     });
 
@@ -1767,8 +2010,8 @@
     }
     if (els.pexelsQueryInput) {
       els.pexelsQueryInput.addEventListener("input", () => {
-        pexelsPageCounter = 0;
-        seenPexelsIds.clear();
+        pexelsAttempt = 0;
+        wikimediaAttempt = 0;
       });
       els.pexelsQueryInput.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
@@ -1793,10 +2036,20 @@
       els.studioCtaText,
       els.studioRtlToggle,
       els.studioKaraokeToggle,
-      els.studioCrossfadeToggle
+      els.studioCrossfadeToggle,
+      els.studioVoiceSelect,
+      els.studioVoiceRate,
+      els.studioVisualMode,
+      els.aiImageCountSelect
     ].filter(Boolean).forEach((el) => {
-      el.addEventListener("input", () => window.TikTokStudio.renderFrame(0));
-      el.addEventListener("change", () => window.TikTokStudio.renderFrame(0));
+      el.addEventListener("input", () => {
+        window.TikTokStudio.renderFrame(0);
+        saveDraft();
+      });
+      el.addEventListener("change", () => {
+        window.TikTokStudio.renderFrame(0);
+        saveDraft();
+      });
     });
 
     els.studioDurationInput.addEventListener("input", () => {
@@ -1831,6 +2084,8 @@
       showToast("Voix off personnalisée chargée !");
     });
 
+    const getSelectedVoiceRate = () => (els.studioVoiceRate ? els.studioVoiceRate.value : "+0%");
+
     if (els.studioTestVoiceBtn) {
       els.studioTestVoiceBtn.addEventListener("click", async () => {
         const cfg = window.TikTokStudio.getConfig();
@@ -1842,7 +2097,7 @@
           const res = await window.TikTokStudio.previewSingleSentence(
             firstLine,
             els.studioVoiceSelect.value,
-            els.quickVoiceRate.value
+            getSelectedVoiceRate()
           );
           showToast(`🔈 Aperçu voix (${res.duration.toFixed(1)}s) via ${res.engine}`);
         } catch (err) {
@@ -1858,13 +2113,8 @@
       els.exportCoverBtn.addEventListener("click", async () => {
         try {
           const blob = await window.TikTokStudio.exportCoverPng();
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement("a");
-          a.href = url;
           const safeLang = state.langue.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-          a.download = `cover-tiktok-${safeLang}-${Date.now()}.png`;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(url), 5000);
+          triggerBlobDownload(blob, `cover-tiktok-${safeLang}-${Date.now()}.png`);
           showToast("🖼️ Miniature couverture TikTok (9:16 .png) téléchargée !");
         } catch (err) {
           showToast(`Erreur export miniature : ${err.message}`);
@@ -1872,19 +2122,24 @@
       });
     }
 
-    // Synthèse + Écoute de la voix sélectionnée
+    // Synthèse + Écoute de la voix sélectionnée (avec progression par lots)
     els.studioSpeakBtn.addEventListener("click", async () => {
       const cfg = window.TikTokStudio.getConfig();
       els.studioSpeakBtn.disabled = true;
-      els.studioSpeakBtn.textContent = "⏳ Génération voix...";
+      els.studioSpeakBtn.textContent = "⏳ Voix 0/" + cfg.scenes.length + "...";
       try {
         const res = await window.TikTokStudio.synthesizeVoiceover(
           cfg.scenes,
           els.studioVoiceSelect.value,
-          els.quickVoiceRate.value
+          getSelectedVoiceRate(),
+          null,
+          (done, total) => {
+            els.studioSpeakBtn.textContent = `⏳ Voix ${done}/${total}...`;
+          }
         );
-        window.TikTokStudio.playPreview(true);
-        showToast(`Lecture vocale (${Math.round(res.duration)}s) via ${res.engine} !`);
+        window.TikTokStudio.playPreview(true, 0);
+        const fbNote = res.fallbackCount > 0 ? ` (${res.fallbackCount} ligne(s) en repli Google TTS)` : "";
+        showToast(`Lecture vocale (${Math.round(res.duration)}s) via ${res.engine}${fbNote} !`);
       } catch (err) {
         console.error(err);
         showToast(err.message);
@@ -1898,26 +2153,58 @@
       window.TikTokStudio.playPreview(true);
     });
 
+    if (els.studioPauseBtn) {
+      els.studioPauseBtn.addEventListener("click", () => {
+        window.TikTokStudio.pausePreview();
+      });
+    }
+
     els.studioStopBtn.addEventListener("click", () => {
-      window.TikTokStudio.stopPlayback();
+      window.TikTokStudio.stopPlayback(true);
       window.TikTokStudio.renderFrame(0);
     });
+
+    if (els.studioSeekSlider) {
+      const startDrag = () => {
+        els.studioSeekSlider.dataset.dragging = "1";
+      };
+      const endDrag = () => {
+        delete els.studioSeekSlider.dataset.dragging;
+      };
+      els.studioSeekSlider.addEventListener("mousedown", startDrag);
+      els.studioSeekSlider.addEventListener("touchstart", startDrag, { passive: true });
+      els.studioSeekSlider.addEventListener("mouseup", endDrag);
+      els.studioSeekSlider.addEventListener("touchend", endDrag);
+      els.studioSeekSlider.addEventListener("input", () => {
+        const cfg = window.TikTokStudio.getConfig();
+        const ratio = Number(els.studioSeekSlider.value) / 1000;
+        window.TikTokStudio.seekTo(ratio * cfg.totalDuration);
+      });
+      els.studioSeekSlider.addEventListener("change", endDrag);
+    }
 
     els.studioExportBtn.addEventListener("click", async () => {
       els.studioExportBtn.disabled = true;
       els.exportProgressBox.classList.remove("hidden");
       els.exportProgressFill.style.width = "0%";
-      els.exportStatusText.textContent = "Préparation voix + visuel IA + MP4...";
+      els.exportStatusText.textContent = "Préparation voix + visuel IA + vidéo...";
 
       try {
         const cfg = window.TikTokStudio.getConfig();
         if (!state.hasUploadedAudio) {
-          els.exportStatusText.textContent = "Synthèse de la voix qui lit le texte...";
-          await window.TikTokStudio.synthesizeVoiceover(
+          els.exportStatusText.textContent = `Synthèse de la voix (0/${cfg.scenes.length} scènes)...`;
+          const ttsRes = await window.TikTokStudio.synthesizeVoiceover(
             cfg.scenes,
             els.studioVoiceSelect.value,
-            els.quickVoiceRate.value
+            getSelectedVoiceRate(),
+            null,
+            (done, total) => {
+              els.exportStatusText.textContent = `Synthèse de la voix (${done}/${total} scènes)...`;
+            }
           );
+          if (ttsRes.fallbackCount > 0) {
+            showToast(`⚠️ ${ttsRes.fallbackCount} scène(s) ont utilisé le repli Google TTS.`);
+          }
         }
         const vMode = els.studioVisualMode.value;
         const needsAiVideo = vMode === "ai_video" && !window.TikTokStudio.getAiVideo() && window.TikTokStudio.getAiImages().length === 0;
@@ -1926,29 +2213,30 @@
           els.exportStatusText.textContent =
             vMode === "ai_video"
               ? "Génération de la vidéo IA complète (sans humains/animaux/musique)..."
-              : "Génération des images IA (sans humains, animaux ni oiseaux)...";
+              : "Chargement / génération des images (sans humains, animaux ni oiseaux)...";
           await generateImagesNow(true);
         }
 
         const result = await window.TikTokStudio.exportMp4((pct, elapsed, total) => {
           els.exportProgressFill.style.width = `${pct}%`;
-          els.exportStatusText.textContent = `Encodage MP4 : ${pct}% (${elapsed.toFixed(1)}s / ${total.toFixed(1)}s)`;
+          els.exportStatusText.textContent = `Encodage vidéo : ${pct}% (${elapsed.toFixed(1)}s / ${total.toFixed(1)}s)`;
         });
 
-        const url = URL.createObjectURL(result.blob);
-        const a = document.createElement("a");
-        a.href = url;
         const safeLang = state.langue.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-        a.download = `tiktok-dawah-${safeLang}-${Date.now()}.mp4`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 6000);
+        const outExt = result.ext || "mp4";
+        triggerBlobDownload(result.blob, `tiktok-dawah-${safeLang}-${Date.now()}.${outExt}`);
 
-        els.exportStatusText.textContent = `✅ Vidéo MP4 (${result.method}) téléchargée !`;
-        showToast("Vidéo TikTok (.mp4) avec son téléchargée !");
+        if (result.hasAudio) {
+          els.exportStatusText.textContent = `✅ Vidéo ${outExt.toUpperCase()} (${result.method}) avec son téléchargée !`;
+          showToast(`Vidéo TikTok (.${outExt}) avec son téléchargée !`);
+        } else {
+          els.exportStatusText.textContent = `⚠️ Vidéo ${outExt.toUpperCase()} exportée SANS SON (vérifiez la voix ou server.py).`;
+          showToast("⚠️ Attention : vidéo exportée sans piste audio !");
+        }
       } catch (err) {
         console.error(err);
         els.exportStatusText.textContent = `Erreur : ${err.message}`;
-        showToast("Erreur lors de la génération MP4.");
+        showToast("Erreur lors de la génération vidéo.");
       } finally {
         els.studioExportBtn.disabled = false;
       }
@@ -1963,10 +2251,14 @@
       if (resp.ok) {
         const data = await resp.json();
         if (data && data.ok) {
+          state.serverAvailable = true;
+          state.hasFfmpeg = Boolean(data.ffmpeg);
+          window.TikTokStudio.setServerCapabilities(data);
           const customBase = (localStorage.getItem("tiktok_dawah_backend_url") || "").trim();
+          const ffNote = state.hasFfmpeg ? " + FFmpeg" : "";
           els.serverStatusPill.textContent = data.edge_tts
-            ? (customBase ? "🟢 Serveur Render connecté (Voix + IA)" : "🟢 Serveur actif (Voix + IA)")
-            : "🟡 Serveur actif (Google TTS)";
+            ? (customBase ? `🟢 Serveur Render connecté (Voix + IA${ffNote})` : `🟢 Serveur actif (Voix + IA${ffNote})`)
+            : `🟡 Serveur actif (Google TTS${ffNote})`;
           els.serverStatusPill.title = customBase
             ? `Connecté à ${customBase} (cliquez pour modifier)`
             : "Serveur Python actif (cliquez pour configurer une URL Render distante)";
@@ -1974,20 +2266,19 @@
         }
       }
     } catch {}
+    state.serverAvailable = false;
+    state.hasFfmpeg = false;
+    window.TikTokStudio.setServerCapabilities({ ffmpeg: false });
     els.serverStatusPill.textContent = "🌐 Mode Statique (Cliquer = lier Render)";
     els.serverStatusPill.title =
       "Mode statique : cliquez ici pour coller l'URL de votre serveur Python Render (ex: https://tiktok-dawah-studio.onrender.com)";
   }
 
-  function init() {
+  async function init() {
     window.TikTokStudio.init(els.tiktokCanvas);
     syncAllControls();
-    applyAutoScriptToStudio(true);
-    renderAiWriters();
-    renderBestPlatform();
-    renderHistory();
     bindEvents();
-    syncUploadPanel(); // afficher/cacher la zone upload selon le mode initial
+    syncUploadPanel();
     if (els.serverStatusPill) {
       els.serverStatusPill.addEventListener("click", async () => {
         const current = localStorage.getItem("tiktok_dawah_backend_url") || "";
@@ -2005,8 +2296,12 @@
         await checkServerHealth();
       });
     }
-    checkServerHealth();
-    refreshPexelsQueryFromSubject().then(() => searchPexelsNow(true));
+    await checkServerHealth();
+    const hadDraft = restoreDraft();
+    if (!hadDraft) {
+      scheduleAutoAiGeneration(50);
+    }
+    refreshPexelsQueryFromSubject().then(() => searchPexelsNow(true)).catch(() => {});
     window.TikTokStudio.renderFrame(0);
   }
 

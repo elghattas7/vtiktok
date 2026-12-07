@@ -52,6 +52,8 @@ window.TikTokStudio = (function () {
   let isPlaying = false;
   let isRecording = false;
   let startTime = 0;
+  let pausedAtSec = 0;
+  let serverFfmpegAvailable = false;
 
   let currentLangBcp47 = "fr-FR";
   let uploadedAudioFile = null;
@@ -82,10 +84,19 @@ window.TikTokStudio = (function () {
     canvas = canvasEl;
     ctx = canvas.getContext("2d");
     renderFrame(0);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (!isPlaying && !isRecording) renderFrame(0);
+      }).catch(() => {});
+    }
   }
 
   function setLanguageBcp47(bcp47) {
     currentLangBcp47 = bcp47 || "fr-FR";
+  }
+
+  function setServerCapabilities(caps) {
+    serverFfmpegAvailable = Boolean(caps && caps.ffmpeg);
   }
 
   function clearTtsAudio() {
@@ -206,12 +217,19 @@ window.TikTokStudio = (function () {
       timings = ttsSceneTimings;
       totalDuration = timings[timings.length - 1].end;
     } else {
-      timings = scenes.map((text, idx) => ({
-        text,
-        start: idx * secPerScene,
-        end: (idx + 1) * secPerScene,
-        words: []
-      }));
+      const isCjk = /^(zh|ja|ko)/i.test(currentLangBcp47 || "");
+      let cursor = 0;
+      timings = scenes.map((text) => {
+        const clean = (text || "").trim();
+        const estSpeech = isCjk
+          ? clean.replace(/\s+/g, "").length / 4.2
+          : clean.split(/\s+/).filter(Boolean).length / 2.25;
+        const dur = Math.max(secPerScene, estSpeech + pauseSec);
+        const start = cursor;
+        cursor += dur;
+        return { text, start, end: cursor, words: [] };
+      });
+      totalDuration = cursor;
     }
 
     const hasArabic = /[\u0600-\u06FF]/.test(rawText);
@@ -278,6 +296,9 @@ window.TikTokStudio = (function () {
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       previewAudioCtx = new AudioCtx();
+      if (previewAudioCtx.state === "suspended") {
+        await previewAudioCtx.resume();
+      }
       const buf = await previewAudioCtx.decodeAudioData(bytes.buffer.slice(0));
       normalizeAudioBuffer(buf, 0.88);
       previewAudioSource = previewAudioCtx.createBufferSource();
@@ -297,47 +318,73 @@ window.TikTokStudio = (function () {
     }
   }
 
-  // Synthétise la voix via le serveur local (/api/tts) et calcule le timing exact par scène + mots (karaoké)
-  async function synthesizeVoiceover(scenes, voiceId, rate = "+0%", pauseOverride = null) {
-    const resp = await fetch(window.getApiUrl("/api/tts"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        lines: scenes,
-        voice: voiceId,
-        rate,
-        lang: currentLangBcp47
-      })
-    });
-    if (!resp.ok) {
-      throw new Error("Impossible de joindre le générateur vocal local (/api/tts). Lancez server.py.");
-    }
-    const data = await resp.json();
-    if (!data.ok || !Array.isArray(data.chunks)) {
-      throw new Error(data.error || "Erreur de synthèse vocale.");
-    }
-
+  // Synthétise la voix par lots via /api/tts et calcule le timing exact par scène + mots (karaoké)
+  async function synthesizeVoiceover(scenes, voiceId, rate = "+0%", pauseOverride = null, onProgress = null) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     const decodeCtx = new AudioCtx();
     const decodedBuffers = [];
+    const serverWords = [];
+    let totalFallbackCount = 0;
+    let mainEngine = "edge-tts";
 
-    for (const b64 of data.chunks) {
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const buf = await decodeCtx.decodeAudioData(bytes.buffer.slice(0));
-      normalizeAudioBuffer(buf, 0.88);
-      decodedBuffers.push(buf);
+    const batchSize = 8;
+    for (let startIdx = 0; startIdx < scenes.length; startIdx += batchSize) {
+      const batch = scenes.slice(startIdx, startIdx + batchSize);
+      if (onProgress) {
+        onProgress(startIdx, scenes.length);
+      }
+      const resp = await fetch(window.getApiUrl("/api/tts"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          lines: batch,
+          voice: voiceId,
+          rate,
+          lang: currentLangBcp47
+        })
+      });
+      if (!resp.ok) {
+        await decodeCtx.close().catch(() => {});
+        throw new Error("Impossible de joindre le générateur vocal local (/api/tts). Lancez server.py.");
+      }
+      const data = await resp.json();
+      if (!data.ok || !Array.isArray(data.chunks)) {
+        await decodeCtx.close().catch(() => {});
+        throw new Error(data.error || "Erreur de synthèse vocale.");
+      }
+      if (data.engine) mainEngine = data.engine;
+      totalFallbackCount += Number(data.fallback_count || 0);
+
+      for (const b64 of data.chunks) {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const rawBuf = await decodeCtx.decodeAudioData(bytes.buffer.slice(0));
+        normalizeAudioBuffer(rawBuf, 0.84);
+        decodedBuffers.push(rawBuf);
+      }
+      const batchWords = Array.isArray(data.words) ? data.words : [];
+      for (let k = 0; k < batch.length; k++) {
+        serverWords.push(Array.isArray(batchWords[k]) ? batchWords[k] : []);
+      }
+    }
+    if (onProgress) {
+      onProgress(scenes.length, scenes.length);
     }
 
     const sampleRate = decodedBuffers[0].sampleRate;
     const channels = Math.max(...decodedBuffers.map((b) => b.numberOfChannels));
+    // Rééchantillonner proprement toute ligne ayant un taux différent (ex: repli Google TTS)
+    for (let i = 0; i < decodedBuffers.length; i++) {
+      if (decodedBuffers[i].sampleRate !== sampleRate) {
+        decodedBuffers[i] = await prepareBroadcastAudioBuffer(decodedBuffers[i], sampleRate, channels, 0);
+      }
+    }
     const pauseEl = document.getElementById("studioPauseInput");
     const rawPause = pauseOverride !== null ? pauseOverride : (pauseEl ? parseFloat(pauseEl.value) : 0.35);
     const pauseSec = Number.isFinite(rawPause) ? Math.max(0, Math.min(1.5, rawPause)) : 0.35;
     const pauseSamples = Math.floor(pauseSec * sampleRate);
 
-    const serverWords = Array.isArray(data.words) ? data.words : [];
     const timings = [];
     let cursorSample = 0;
     for (let i = 0; i < decodedBuffers.length; i++) {
@@ -361,17 +408,7 @@ window.TikTokStudio = (function () {
       for (let ch = 0; ch < channels; ch++) {
         const srcCh = b.getChannelData(Math.min(ch, b.numberOfChannels - 1));
         const dstCh = merged.getChannelData(ch);
-        if (b.sampleRate === sampleRate) {
-          dstCh.set(srcCh, writePos);
-        } else {
-          // Rééchantillonnage linéaire simple si besoin
-          const ratio = b.sampleRate / sampleRate;
-          const outLen = Math.round(b.length / ratio);
-          for (let j = 0; j < outLen; j++) {
-            const idx = Math.min(b.length - 1, Math.floor(j * ratio));
-            dstCh[writePos + j] = srcCh[idx];
-          }
-        }
+        dstCh.set(srcCh, writePos);
       }
       writePos += Math.round((b.length / b.sampleRate) * sampleRate) + pauseSamples;
     }
@@ -383,7 +420,8 @@ window.TikTokStudio = (function () {
     return {
       duration: merged.duration,
       timings,
-      engine: data.engine
+      engine: mainEngine,
+      fallbackCount: totalFallbackCount
     };
   }
 
@@ -437,7 +475,7 @@ window.TikTokStudio = (function () {
       ? promptText
       : `${promptText}, ${safeConstraint}`;
 
-    const proxyUrl = window.getApiUrl(`/api/image?prompt=${encodeURIComponent(safePrompt)}&width=720&height=1280&seed=${seed}`);
+    const proxyUrl = window.getApiUrl(`/api/image?prompt=${encodeURIComponent(safePrompt)}&width=720&height=1280&seed=${seed}&_t=${Date.now()}`);
     const directUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(safePrompt)}?width=720&height=1280&nologo=true&seed=${seed}`;
 
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -750,10 +788,10 @@ window.TikTokStudio = (function () {
     return entry;
   }
 
-  async function generateAiImagesForScenes(scenes, sujet, mode, onItemReady, onStatus) {
+  async function generateAiImagesForScenes(scenes, sujet, mode, onItemReady, onStatus, maxImages = null) {
     const englishSubject = await translateToEnglish(sujet);
-    const prompts = window.ScriptEngine.buildImagePromptsForScenes(scenes, sujet, mode, englishSubject);
-    const baseSeed = Math.floor(Date.now() % 100000);
+    const prompts = window.ScriptEngine.buildImagePromptsForScenes(scenes, sujet, mode, englishSubject, maxImages);
+    const baseSeed = Math.floor(Math.random() * 9000000) + 1000;
     const results = new Array(prompts.length);
 
     for (let i = 0; i < prompts.length; i++) {
@@ -762,16 +800,21 @@ window.TikTokStudio = (function () {
           if (onStatus) onStatus(`Image ${i + 1}/${prompts.length} : ${msg}`);
         });
         results[i] = item;
-        if (onItemReady) onItemReady(i, prompts.length, item);
+        if (onItemReady) onItemReady(i, prompts.length, item, results);
       } catch (e) {
         console.warn("Image IA scene", i, "skipped:", e);
         results[i] = null;
-        if (onItemReady) onItemReady(i, prompts.length, null);
+        if (onItemReady) onItemReady(i, prompts.length, null, results);
       }
     }
 
     setAiImages(results);
     return results;
+  }
+
+  async function regenerateSingleAiImage(promptText, onStatus) {
+    const freshSeed = Math.floor(Math.random() * 9000000) + 1000;
+    return loadSingleAiImage(promptText, freshSeed, onStatus);
   }
 
   function wrapText(context, text, maxWidth) {
@@ -895,15 +938,25 @@ window.TikTokStudio = (function () {
     } else if (aiImages.length > 0) {
       const validImages = aiImages.filter((x) => x && x.img && x.img.complete && x.img.naturalWidth > 0);
       if (validImages.length > 0) {
-        const imgEntry =
-          visualMode === "ai_single"
-            ? validImages[0]
-            : aiImages[sceneIndex] || validImages[sceneIndex % validImages.length];
+        const pickImageForScene = (sIdx) => {
+          if (visualMode === "ai_single") return validImages[0];
+          if (validImages.length >= scenes.length) {
+            return aiImages[sIdx] || validImages[sIdx % validImages.length];
+          }
+          // Répartir équitablement les images sur l'ensemble des scènes (par chapitres)
+          const chapterIdx = Math.min(
+            validImages.length - 1,
+            Math.floor((sIdx / Math.max(1, scenes.length)) * validImages.length)
+          );
+          return validImages[chapterIdx];
+        };
+
+        const imgEntry = pickImageForScene(sceneIndex);
 
         if (imgEntry && imgEntry.img && imgEntry.img.complete && imgEntry.img.naturalWidth > 0) {
           const prevEntry =
             visualMode !== "ai_single" && sceneIndex > 0 && validImages.length > 1
-              ? aiImages[sceneIndex - 1] || validImages[(sceneIndex - 1) % validImages.length]
+              ? pickImageForScene(sceneIndex - 1)
               : null;
           const crossfadeSec = 0.45;
           const isCrossfading =
@@ -1108,13 +1161,27 @@ window.TikTokStudio = (function () {
       ctx.restore();
     }
 
+    const formatClock = (sec) => {
+      const s = Math.max(0, Math.floor(sec || 0));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+    };
+
     const sceneLabel = document.getElementById("sceneCounterLabel");
     const durLabel = document.getElementById("totalDurationLabel");
+    const timeLabel = document.getElementById("previewTimeLabel");
+    const seekSlider = document.getElementById("studioSeekSlider");
     if (sceneLabel) sceneLabel.textContent = `Scène ${sceneIndex + 1} / ${scenes.length}`;
     if (durLabel) durLabel.textContent = `Durée : ~${Math.round(totalDuration)}s`;
+    if (timeLabel) timeLabel.textContent = `${formatClock(clampedElapsed)} / ${formatClock(totalDuration)}`;
+    if (seekSlider && seekSlider.dataset.dragging !== "1" && !isRecording) {
+      const sliderVal = totalDuration > 0 ? Math.round((clampedElapsed / totalDuration) * 1000) : 0;
+      seekSlider.value = String(Math.max(0, Math.min(1000, sliderVal)));
+    }
   }
 
-  function stopPlayback() {
+  function stopPlayback(resetPos = true) {
     isPlaying = false;
     if (animFrameId) {
       cancelAnimationFrame(animFrameId);
@@ -1123,7 +1190,7 @@ window.TikTokStudio = (function () {
     if (aiVideo && aiVideo.video) {
       try {
         aiVideo.video.pause();
-        aiVideo.video.currentTime = 0;
+        if (resetPos) aiVideo.video.currentTime = 0;
       } catch {}
     }
     if (previewAudioSource) {
@@ -1137,47 +1204,83 @@ window.TikTokStudio = (function () {
     if (window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
+    if (resetPos) {
+      pausedAtSec = 0;
+    }
   }
 
-  function playPreview(withAudio = false) {
-    if (isRecording) return;
-    stopPlayback();
-    isPlaying = true;
+  function pausePreview() {
+    if (!isPlaying) return;
     const cfg = getConfig();
+    const elapsed = Math.max(0, Math.min(cfg.totalDuration, (performance.now() - startTime) / 1000));
+    stopPlayback(false);
+    pausedAtSec = elapsed;
+    renderFrame(pausedAtSec);
+  }
+
+  function playPreview(withAudio = false, fromSec = null) {
+    if (isRecording) return;
+    const cfg = getConfig();
+    const resumeOffset = Math.max(
+      0,
+      Math.min(Math.max(0, cfg.totalDuration - 0.05), fromSec !== null ? fromSec : pausedAtSec)
+    );
+    stopPlayback(false);
+    pausedAtSec = resumeOffset;
+    isPlaying = true;
 
     if (cfg.visualMode === "ai_video" && aiVideo && aiVideo.video) {
       aiVideo.video.muted = true;
       aiVideo.video.volume = 0;
-      aiVideo.video.currentTime = 0;
+      const vidDur = aiVideo.video.duration || 4;
+      aiVideo.video.currentTime = resumeOffset % vidDur;
       aiVideo.video.play().catch(() => {});
     }
 
     if (withAudio && ttsAudioBuffer) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       previewAudioCtx = new AudioCtx();
+      if (previewAudioCtx.state === "suspended") {
+        previewAudioCtx.resume().catch(() => {});
+      }
       previewAudioSource = previewAudioCtx.createBufferSource();
       previewAudioSource.buffer = ttsAudioBuffer;
       previewAudioSource.connect(previewAudioCtx.destination);
-      previewAudioSource.start(0);
+      if (resumeOffset < ttsAudioBuffer.duration) {
+        previewAudioSource.start(0, resumeOffset);
+      }
     }
 
-    startTime = performance.now();
+    startTime = performance.now() - resumeOffset * 1000;
 
     function tick(now) {
       if (!isPlaying) return;
       const elapsed = (now - startTime) / 1000;
       if (elapsed >= cfg.totalDuration) {
         if (withAudio) {
-          stopPlayback();
+          stopPlayback(true);
           renderFrame(0);
           return;
         }
         startTime = now;
       }
-      renderFrame((now - startTime) / 1000);
+      const cur = (now - startTime) / 1000;
+      pausedAtSec = cur;
+      renderFrame(cur);
       animFrameId = requestAnimationFrame(tick);
     }
     animFrameId = requestAnimationFrame(tick);
+  }
+
+  function seekTo(targetSec) {
+    const cfg = getConfig();
+    const clamped = Math.max(0, Math.min(cfg.totalDuration, targetSec || 0));
+    if (isPlaying) {
+      playPreview(true, clamped);
+    } else {
+      pausedAtSec = clamped;
+      renderFrame(clamped);
+    }
   }
 
   async function pickSupportedVideoConfig(width, height, fps) {
@@ -1236,239 +1339,348 @@ window.TikTokStudio = (function () {
     });
   }
 
-  // EXPORTATION MP4 (H.264 + Audio AAC voix seule — aucune musique de fond)
+  function hasNonZeroAudio(audioBuf) {
+    if (!audioBuf || audioBuf.length === 0) return false;
+    for (let ch = 0; ch < audioBuf.numberOfChannels; ch++) {
+      const data = audioBuf.getChannelData(ch);
+      for (let i = 0; i < data.length; i += 64) {
+        if (Math.abs(data[i]) > 0.0005) return true;
+      }
+    }
+    return false;
+  }
+
+  // Convertit l'audio en Stéréo 48kHz (standard TikTok) avec alignement durée vidéo
+  async function prepareBroadcastAudioBuffer(audioBuf, targetSampleRate = 48000, targetChannels = 2, minDurationSec = 0) {
+    if (!audioBuf) return null;
+    const dur = Math.max(audioBuf.duration, minDurationSec || 0);
+    const targetLength = Math.max(1024, Math.ceil((dur * targetSampleRate) / 1024) * 1024);
+    const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (OfflineCtx) {
+      const offline = new OfflineCtx(targetChannels, targetLength, targetSampleRate);
+      const src = offline.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(offline.destination);
+      src.start(0);
+      const rendered = await offline.startRendering();
+      normalizeAudioBuffer(rendered, 0.84);
+      return rendered;
+    }
+    return audioBuf;
+  }
+
+  async function pickSupportedAudioConfig(audioBuf, totalSec) {
+    if (!audioBuf || typeof window.AudioEncoder === "undefined") return null;
+    // TikTok exige AAC-LC Stéréo (2 canaux) à 48000 Hz ou 44100 Hz (ne jamais mettre d'Opus dans un .mp4)
+    for (const sr of [48000, 44100]) {
+      const prepared = await prepareBroadcastAudioBuffer(audioBuf, sr, 2, totalSec);
+      const aacCandidate = {
+        codec: "mp4a.40.2",
+        numberOfChannels: 2,
+        sampleRate: prepared.sampleRate,
+        bitrate: 192000,
+        aac: { format: "aac" }
+      };
+      try {
+        const support = await AudioEncoder.isConfigSupported(aacCandidate);
+        if (support && support.supported) {
+          return { muxerCodec: "aac", encoderConfig: aacCandidate, buffer: prepared };
+        }
+      } catch {}
+    }
+    return null;
+  }
+
+  // EXPORTATION MP4 (H.264 + Audio AAC-LC Stéréo 48kHz voix seule — standard TikTok)
   async function exportMp4(onProgress) {
     if (isRecording) return;
     stopPlayback();
     isRecording = true;
 
-    const cfg = getConfig();
-    const audioBuf = await resolveAudioBufferForExport();
-    const totalSec = Math.max(
-      cfg.totalDuration,
-      audioBuf ? audioBuf.duration : 0
-    );
-    const fps = 30;
-    const totalFrames = Math.max(1, Math.ceil(totalSec * fps));
+    try {
+      const cfg = getConfig();
+      const rawAudioBuf = await resolveAudioBufferForExport();
+      const audioBuf = hasNonZeroAudio(rawAudioBuf) ? rawAudioBuf : null;
+      const totalSec = Math.max(
+        cfg.totalDuration,
+        audioBuf ? audioBuf.duration : 0
+      );
+      const fps = 30;
+      const totalFrames = Math.max(1, Math.ceil(totalSec * fps));
 
-    // Méthode 1 : WebCodecs (VideoEncoder + AudioEncoder) + mp4-muxer
-    if (typeof window.VideoEncoder !== "undefined" && window.Mp4Muxer) {
-      try {
-        const width = canvas.width;
-        const height = canvas.height;
-        const videoConfig = await pickSupportedVideoConfig(width, height, fps);
+      // Méthode 1 : WebCodecs (VideoEncoder + AudioEncoder AAC-LC Stéréo) + mp4-muxer
+      if (typeof window.VideoEncoder !== "undefined" && window.Mp4Muxer) {
+        try {
+          const width = canvas.width;
+          const height = canvas.height;
+          const videoConfig = await pickSupportedVideoConfig(width, height, fps);
 
-        if (videoConfig) {
-          let audioConfig = null;
-          if (audioBuf && typeof window.AudioEncoder !== "undefined") {
-            const aacCandidate = {
-              codec: "mp4a.40.2",
-              numberOfChannels: Math.min(2, audioBuf.numberOfChannels),
-              sampleRate: audioBuf.sampleRate,
-              bitrate: 128000
-            };
-            try {
-              const aacSupport = await AudioEncoder.isConfigSupported(aacCandidate);
-              if (aacSupport && aacSupport.supported) {
-                audioConfig = aacCandidate;
-              }
-            } catch {}
-          }
-
-          const muxerOptions = {
-            target: new window.Mp4Muxer.ArrayBufferTarget(),
-            video: { codec: "avc", width, height },
-            fastStart: "in-memory"
-          };
-          if (audioConfig) {
-            muxerOptions.audio = {
-              codec: "aac",
-              numberOfChannels: audioConfig.numberOfChannels,
-              sampleRate: audioConfig.sampleRate
-            };
-          }
-
-          const muxer = new window.Mp4Muxer.Muxer(muxerOptions);
-          let encoderError = null;
-
-          const videoEncoder = new window.VideoEncoder({
-            output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
-            error: (e) => {
-              encoderError = e;
+          if (videoConfig) {
+            const audioChoice = audioBuf ? await pickSupportedAudioConfig(audioBuf, totalSec) : null;
+            // Si on a une piste audio mais qu'AudioEncoder ne supporte pas AAC-LC (ex: Firefox), basculer sur MediaRecorder
+            if (audioBuf && !audioChoice) {
+              throw new Error("AudioEncoder AAC-LC indisponible — repli MediaRecorder avec son");
             }
-          });
-          videoEncoder.configure(videoConfig);
 
-          if (audioBuf && audioConfig) {
-            const audioEncoder = new window.AudioEncoder({
-              output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
-              error: (e) => console.warn("AudioEncoder error:", e)
-            });
-            audioEncoder.configure(audioConfig);
+            const muxerOptions = {
+              target: new window.Mp4Muxer.ArrayBufferTarget(),
+              video: { codec: "avc", width, height },
+              fastStart: "in-memory"
+            };
+            if (audioChoice) {
+              muxerOptions.audio = {
+                codec: "aac",
+                numberOfChannels: audioChoice.encoderConfig.numberOfChannels,
+                sampleRate: audioChoice.encoderConfig.sampleRate
+              };
+            }
 
-            const sampleRate = audioBuf.sampleRate;
-            const channels = audioConfig.numberOfChannels;
-            const maxSamples = Math.min(audioBuf.length, Math.floor(totalSec * sampleRate));
-            const chunkSize = 1024;
+            const muxer = new window.Mp4Muxer.Muxer(muxerOptions);
+            let encoderError = null;
+            let audioChunksAdded = 0;
 
-            for (let offset = 0; offset < maxSamples; offset += chunkSize) {
-              const frameCount = Math.min(chunkSize, maxSamples - offset);
-              const planar = new Float32Array(frameCount * channels);
-              for (let ch = 0; ch < channels; ch++) {
-                const src = audioBuf.getChannelData(ch);
-                planar.set(src.subarray(offset, offset + frameCount), ch * frameCount);
+            const videoEncoder = new window.VideoEncoder({
+              output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+              error: (e) => {
+                encoderError = e;
               }
-              const audioData = new AudioData({
-                format: "f32-planar",
-                sampleRate,
-                numberOfFrames: frameCount,
-                numberOfChannels: channels,
-                timestamp: Math.round((offset / sampleRate) * 1000000),
-                data: planar
+            });
+            videoEncoder.configure(videoConfig);
+
+            if (audioChoice) {
+              const encBuf = audioChoice.buffer;
+              const audioEncoder = new window.AudioEncoder({
+                output: (chunk, meta) => {
+                  audioChunksAdded += 1;
+                  muxer.addAudioChunk(chunk, meta);
+                },
+                error: (e) => {
+                  encoderError = encoderError || e;
+                  console.warn("AudioEncoder error:", e);
+                }
               });
-              audioEncoder.encode(audioData);
-              audioData.close();
+              audioEncoder.configure(audioChoice.encoderConfig);
+
+              const sampleRate = encBuf.sampleRate;
+              const channels = audioChoice.encoderConfig.numberOfChannels;
+              const frameSize = 1024; // Taille exacte d'une trame AAC-LC
+              const maxSamples = Math.min(encBuf.length, Math.ceil((totalSec * sampleRate) / frameSize) * frameSize);
+
+              for (let offset = 0; offset < maxSamples; offset += frameSize) {
+                if (encoderError) throw encoderError;
+                const avail = Math.max(0, Math.min(frameSize, encBuf.length - offset));
+                const planar = new Float32Array(frameSize * channels);
+                for (let ch = 0; ch < channels; ch++) {
+                  const src = encBuf.getChannelData(Math.min(ch, encBuf.numberOfChannels - 1));
+                  if (avail > 0) {
+                    planar.set(src.subarray(offset, offset + avail), ch * frameSize);
+                  }
+                }
+                const audioData = new AudioData({
+                  format: "f32-planar",
+                  sampleRate,
+                  numberOfFrames: frameSize,
+                  numberOfChannels: channels,
+                  timestamp: Math.round((offset * 1000000) / sampleRate),
+                  data: planar
+                });
+                audioEncoder.encode(audioData);
+                audioData.close();
+              }
+              await audioEncoder.flush();
+              if (audioChunksAdded === 0) {
+                throw new Error("Aucune trame audio AAC générée");
+              }
             }
-            await audioEncoder.flush();
-          }
 
-          const hasAiVideoClip = Boolean(cfg.visualMode === "ai_video" && aiVideo && aiVideo.video && aiVideo.video.readyState >= 2);
-          if (hasAiVideoClip) {
-            aiVideo.video.pause();
-            aiVideo.video.muted = true;
-            aiVideo.video.volume = 0;
-          }
-
-          for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
-            if (encoderError) throw encoderError;
-            const currentSec = frameIdx / fps;
+            const hasAiVideoClip = Boolean(cfg.visualMode === "ai_video" && aiVideo && aiVideo.video && aiVideo.video.readyState >= 2);
             if (hasAiVideoClip) {
-              await seekVideoTo(aiVideo.video, currentSec);
+              aiVideo.video.pause();
+              aiVideo.video.muted = true;
+              aiVideo.video.volume = 0;
             }
-            renderFrame(currentSec);
 
-            const videoFrame = new VideoFrame(canvas, {
-              timestamp: Math.round((frameIdx * 1000000) / fps)
-            });
-            videoEncoder.encode(videoFrame, { keyFrame: frameIdx % (fps * 2) === 0 });
-            videoFrame.close();
+            for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+              if (encoderError) throw encoderError;
+              const currentSec = frameIdx / fps;
+              if (hasAiVideoClip) {
+                await seekVideoTo(aiVideo.video, currentSec);
+              }
+              renderFrame(currentSec);
 
-            if (frameIdx % 4 === 0) {
-              const pct = Math.min(99, Math.round((frameIdx / totalFrames) * 100));
-              if (onProgress) onProgress(pct, currentSec, totalSec);
-              await new Promise((r) => setTimeout(r, 0));
+              const videoFrame = new VideoFrame(canvas, {
+                timestamp: Math.round((frameIdx * 1000000) / fps)
+              });
+              videoEncoder.encode(videoFrame, { keyFrame: frameIdx % (fps * 2) === 0 });
+              videoFrame.close();
+
+              if (frameIdx % 4 === 0) {
+                const pct = Math.min(99, Math.round((frameIdx / totalFrames) * 100));
+                if (onProgress) onProgress(pct, currentSec, totalSec);
+                await new Promise((r) => setTimeout(r, 0));
+              }
+            }
+
+            await videoEncoder.flush();
+            muxer.finalize();
+
+            const mp4Blob = new Blob([muxer.target.buffer], { type: "video/mp4" });
+            if (onProgress) onProgress(100, totalSec, totalSec);
+            return {
+              blob: mp4Blob,
+              ext: "mp4",
+              hasAudio: Boolean(audioChoice && audioChunksAdded > 0),
+              method: audioChoice ? "MP4 H.264 + AAC Stéréo 48kHz" : "MP4 H.264 (muet)"
+            };
+          }
+        } catch (err) {
+          console.warn("WebCodecs MP4 fallback to MediaRecorder:", err);
+        }
+      }
+
+      // Méthode 2 : Fallback MediaRecorder avec AudioBufferSourceNode Stéréo (Chrome / Brave / Firefox)
+      if (typeof MediaRecorder === "undefined" || typeof canvas.captureStream !== "function") {
+        throw new Error("Votre navigateur ne supporte pas l'export vidéo HTML5.");
+      }
+      const canvasStream = canvas.captureStream(30);
+      let combinedStream = canvasStream;
+      let audioCtx = null;
+      let srcNode = null;
+      let hasMediaRecorderAudio = false;
+
+      if (audioBuf) {
+        try {
+          const stereoBuf = await prepareBroadcastAudioBuffer(audioBuf, 48000, 2, 0);
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          audioCtx = new AudioCtx({ sampleRate: 48000 });
+          if (audioCtx.state === "suspended") {
+            await audioCtx.resume();
+          }
+          srcNode = audioCtx.createBufferSource();
+          srcNode.buffer = stereoBuf;
+          const dest = audioCtx.createMediaStreamDestination();
+          srcNode.connect(dest);
+          const audioTracks = dest.stream.getAudioTracks();
+          if (audioTracks.length > 0) {
+            combinedStream = new MediaStream([
+              ...canvasStream.getVideoTracks(),
+              ...audioTracks
+            ]);
+            hasMediaRecorderAudio = true;
+          }
+        } catch (e) {
+          console.warn("MediaRecorder audio mix fallback:", e);
+        }
+      }
+
+      const mimeCandidates = [
+        "video/mp4;codecs=avc1,mp4a.40.2",
+        "video/webm;codecs=vp9,opus",
+        "video/webm;codecs=vp8,opus",
+        "video/webm"
+      ];
+      const chosenMime = mimeCandidates.find((m) => {
+        try {
+          return MediaRecorder.isTypeSupported(m);
+        } catch {
+          return false;
+        }
+      }) || "";
+
+      const chunks = [];
+      const recOpts = { videoBitsPerSecond: 4000000 };
+      if (chosenMime) recOpts.mimeType = chosenMime;
+      const recorder = new MediaRecorder(combinedStream, recOpts);
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
+
+      const isMp4Out = chosenMime.startsWith("video/mp4");
+      const outMime = isMp4Out ? "video/mp4" : (chosenMime || "video/webm");
+      const outExt = isMp4Out ? "mp4" : "webm";
+
+      const finishPromise = new Promise((resolve) => {
+        recorder.onstop = () => {
+          resolve({
+            blob: new Blob(chunks, { type: outMime }),
+            ext: outExt,
+            hasAudio: hasMediaRecorderAudio,
+            method: `MediaRecorder (${outExt.toUpperCase()})`
+          });
+        };
+      });
+
+      recorder.start(250);
+      if (srcNode) srcNode.start(0);
+      if (cfg.visualMode === "ai_video" && aiVideo && aiVideo.video) {
+        aiVideo.video.muted = true;
+        aiVideo.video.volume = 0;
+        aiVideo.video.currentTime = 0;
+        aiVideo.video.play().catch(() => {});
+      }
+
+      const recStart = performance.now();
+      await new Promise((resolve) => {
+        let timerId = null;
+        let finished = false;
+        const step = () => {
+          if (finished) return;
+          const elapsed = (performance.now() - recStart) / 1000;
+          renderFrame(elapsed);
+          const pct = Math.min(99, Math.round((elapsed / totalSec) * 100));
+          if (onProgress) onProgress(pct, elapsed, totalSec);
+
+          if (elapsed >= totalSec) {
+            finished = true;
+            if (timerId) clearTimeout(timerId);
+            resolve();
+            return;
+          }
+          timerId = setTimeout(() => requestAnimationFrame(step), 25);
+        };
+        requestAnimationFrame(step);
+      });
+
+      if (aiVideo && aiVideo.video) {
+        try { aiVideo.video.pause(); } catch {}
+      }
+      if (srcNode) {
+        try { srcNode.stop(); } catch {}
+      }
+      if (audioCtx) audioCtx.close().catch(() => {});
+
+      recorder.stop();
+      let result = await finishPromise;
+      // Si MediaRecorder a produit du WebM (ex: Firefox) et que FFmpeg serveur est disponible, remuxer en vrai MP4 TikTok !
+      if (result.ext === "webm" && serverFfmpegAvailable) {
+        try {
+          if (onProgress) onProgress(99, totalSec, totalSec);
+          const remuxResp = await fetch(window.getApiUrl("/api/remux_mp4"), {
+            method: "POST",
+            headers: { "Content-Type": "video/webm" },
+            body: result.blob
+          });
+          if (remuxResp.ok) {
+            const mp4Blob = await remuxResp.blob();
+            if (mp4Blob && mp4Blob.size > 1000) {
+              result = {
+                blob: mp4Blob,
+                ext: "mp4",
+                hasAudio: result.hasAudio,
+                method: "FFmpeg MP4 (H.264 + AAC Stéréo)"
+              };
             }
           }
-
-          await videoEncoder.flush();
-          muxer.finalize();
-
-          const mp4Blob = new Blob([muxer.target.buffer], { type: "video/mp4" });
-          isRecording = false;
-          if (onProgress) onProgress(100, totalSec, totalSec);
-          return {
-            blob: mp4Blob,
-            ext: "mp4",
-            hasAudio: Boolean(audioBuf && audioConfig),
-            method: audioBuf && audioConfig ? "MP4 H.264 + Audio AAC" : "MP4 H.264"
-          };
+        } catch (remuxErr) {
+          console.warn("FFmpeg remux fallback to WebM:", remuxErr);
         }
-      } catch (err) {
-        console.warn("WebCodecs MP4 fallback to MediaRecorder:", err);
       }
+      if (onProgress) onProgress(100, totalSec, totalSec);
+      return result;
+    } finally {
+      isRecording = false;
     }
-
-    // Méthode 2 : Fallback MediaRecorder avec AudioBufferSourceNode
-    const canvasStream = canvas.captureStream(30);
-    let combinedStream = canvasStream;
-    let audioCtx = null;
-    let srcNode = null;
-
-    if (audioBuf) {
-      try {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        audioCtx = new AudioCtx();
-        srcNode = audioCtx.createBufferSource();
-        srcNode.buffer = audioBuf;
-        const dest = audioCtx.createMediaStreamDestination();
-        srcNode.connect(dest);
-        combinedStream = new MediaStream([
-          ...canvasStream.getVideoTracks(),
-          ...dest.stream.getAudioTracks()
-        ]);
-      } catch (e) {
-        console.warn("MediaRecorder audio mix fallback:", e);
-      }
-    }
-
-    const mimeCandidates = [
-      "video/mp4;codecs=avc1",
-      "video/mp4",
-      "video/webm;codecs=vp9,opus",
-      "video/webm"
-    ];
-    const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || "video/webm";
-
-    const chunks = [];
-    const recorder = new MediaRecorder(combinedStream, {
-      mimeType: chosenMime,
-      videoBitsPerSecond: 4000000
-    });
-
-    recorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) chunks.push(e.data);
-    };
-
-    const finishPromise = new Promise((resolve) => {
-      recorder.onstop = () => {
-        resolve({
-          blob: new Blob(chunks, { type: chosenMime.startsWith("video/mp4") ? "video/mp4" : chosenMime }),
-          ext: "mp4",
-          hasAudio: Boolean(audioBuf),
-          method: "MediaRecorder"
-        });
-      };
-    });
-
-    recorder.start(250);
-    if (srcNode) srcNode.start(0);
-    if (cfg.visualMode === "ai_video" && aiVideo && aiVideo.video) {
-      aiVideo.video.muted = true;
-      aiVideo.video.volume = 0;
-      aiVideo.video.currentTime = 0;
-      aiVideo.video.play().catch(() => {});
-    }
-
-    const recStart = performance.now();
-    await new Promise((resolve) => {
-      function step(now) {
-        const elapsed = (now - recStart) / 1000;
-        renderFrame(elapsed);
-        const pct = Math.min(99, Math.round((elapsed / totalSec) * 100));
-        if (onProgress) onProgress(pct, elapsed, totalSec);
-
-        if (elapsed >= totalSec) {
-          resolve();
-          return;
-        }
-        requestAnimationFrame(step);
-      }
-      requestAnimationFrame(step);
-    });
-
-    if (aiVideo && aiVideo.video) {
-      try { aiVideo.video.pause(); } catch {}
-    }
-    if (srcNode) {
-      try { srcNode.stop(); } catch {}
-    }
-    if (audioCtx) audioCtx.close().catch(() => {});
-
-    recorder.stop();
-    const result = await finishPromise;
-    isRecording = false;
-    if (onProgress) onProgress(100, totalSec, totalSec);
-    return result;
   }
 
   function exportCoverPng() {
@@ -1485,6 +1697,7 @@ window.TikTokStudio = (function () {
   return {
     init,
     setLanguageBcp47,
+    setServerCapabilities,
     setUploadedAudioFile,
     clearTtsAudio,
     setAiImages,
@@ -1497,10 +1710,13 @@ window.TikTokStudio = (function () {
     previewSingleSentence,
     synthesizeVoiceover,
     generateAiImagesForScenes,
+    regenerateSingleAiImage,
     generateAiVideoForScript,
     animateImageToVideo,
     renderFrame,
     playPreview,
+    pausePreview,
+    seekTo,
     stopPlayback,
     splitIntoShortScenes,
     exportCoverPng,
